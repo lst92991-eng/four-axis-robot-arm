@@ -1,132 +1,164 @@
-// Windows USB-CAN 台架接入。C++ 负责视觉解码与对局，Python 持有 USB-CAN 和 ADB 连接。
+// Windows 台架保留设备接口，课堂代码直接使用成段动作。
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 #include "app/site.hpp"
-#include "bench/operator_command.hpp"
-#include "scara_cad.hpp"
-#include "vision/yolo.hpp"
+#include "os/drive.hpp"
+#include "os/operator.hpp"
+#include "os/uci_pipe.hpp"
 #include "models/xiangqi14-local-v3/postprocess.hpp"
-
-#include <opencv2/imgcodecs.hpp>
 #include <opencv2/videoio.hpp>
+#include <opencv2/imgcodecs.hpp>
+#include <chrono>
+#include <cmath>
 #include <cstring>
 #include <iostream>
 #include <memory>
-#include <sstream>
 #include <stdexcept>
-#include <utility>
 
 namespace scara
 {
-namespace
-{
-//---------Python 对象与设备会话区---------
-// Ref 负责释放返回给 C++ 的 Python 引用，作用域结束时将引用计数减一。
-struct ReleasePy
-{
-    void operator()(PyObject *value) const { Py_XDECREF(value); }
-};
+struct ReleasePy { void operator()(PyObject *p) const { Py_XDECREF(p); } };
 using Ref = std::unique_ptr<PyObject, ReleasePy>;
-
-// field 是本局传入的 Python 设备对象，接收板端推理、引擎、面板和 USB-CAN 动作的调用。
-PyObject *field = nullptr;
-std::string streamUrl;
-cv::VideoCapture camera;
-cv::Point cropOrigin;
-uint64_t frameNumber = 0;
-
-// 把 Python 的返回对象交给 Ref 管理。调用失败则把原因带回 C++ 对局。
-Ref require(PyObject *result)
+static PyObject *field = nullptr;
+static cv::VideoCapture camera;
+static cv::Mat original;
+struct ReleaseGil
 {
-    if (result) return Ref(result);
-    // 键盘中断先清除运行标志，使上层沿退出流程停车。
-    if (PyErr_ExceptionMatches(PyExc_KeyboardInterrupt))
-    {
-        PyErr_Clear();
-        gameRunning = 0;
-        throw std::runtime_error("对局已停止");
-    }
-    PyObject *type = nullptr, *error = nullptr, *trace = nullptr;
-    // 取出异常对象并转成 UTF-8 消息，让恢复提示显示设备端的原因。
-    PyErr_Fetch(&type, &error, &trace);
-    Ref ownedType(type), ownedError(error), ownedTrace(trace);
-    Ref message(error ? PyObject_Str(error) : nullptr);
-    const char *description = message ? PyUnicode_AsUTF8(message.get()) : nullptr;
-    std::string text = description ? description : "USB-CAN 实机设备调用失败";
+    PyThreadState *state = PyEval_SaveThread();
+    ~ReleaseGil() { PyEval_RestoreThread(state); }
+};
+static std::string streamUrl;
+static uint64_t frameNumber = 0;
+static bool running = true, visionReady = false;
+static auto deadline = std::chrono::steady_clock::now();
+
+static Ref require(PyObject *p)
+{
+    if (p) return Ref(p);
+    if (PyErr_ExceptionMatches(PyExc_KeyboardInterrupt)) running = false;
+    PyObject *kind = nullptr, *error = nullptr, *trace = nullptr;
+    PyErr_Fetch(&kind, &error, &trace);
+    Ref a(kind), b(error), c(trace), detail(error ? PyObject_Str(error) : nullptr);
+    const char *text = detail ? PyUnicode_AsUTF8(detail.get()) : nullptr;
+    std::string message = text ? text : "台架设备调用失败";
     PyErr_Clear();
-    throw std::runtime_error(text);
+    throw std::runtime_error(message);
 }
 
-// 关闭本机取流连接后，再让 Python 回收板端推理会话。
-void closeVision()
+static bool accepted(PyObject *value)
 {
-    camera.release();
-    require(PyObject_CallMethod(field, "close_vision", nullptr));
+    try { return PyObject_IsTrue(require(value).get()) == 1; }
+    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return false; }
 }
-} // namespace
 
-//---------台架收尾区---------
-bool Runtime_close()
+bool Drive_open() { return accepted(PyObject_CallMethod(field,"drive_open",nullptr)); }
+bool Drive_readPose(DrivePose &pose)
 {
     try
     {
-        // 先回收视觉会话，再由 Python 结束台架设备操作并返回停车结果。
-        closeVision();
-        auto stopped = require(PyObject_CallMethod(field, "close", nullptr));
-        return PyObject_IsTrue(stopped.get()) == 1;
+        auto result = require(PyObject_CallMethod(field,"drive_pose",nullptr));
+        if (!PyArg_ParseTuple(result.get(),"ddd",&pose.zDeg,&pose.xy.j2Deg,&pose.xy.j3Deg))
+            require(nullptr);
+        return true;
     }
-    catch (const std::exception &error)
-    {
-        std::cerr << error.what() << '\n';
-        return false;
-    }
+    catch (const std::exception &error) { std::cerr << error.what() << '\n'; return false; }
 }
-
-// 将整组停车请求交给持有总线连接的 Python 执行端。
-bool Motion_stop()
+bool Drive_moveZ(double target,double speed) { return accepted(PyObject_CallMethod(field,"move_z","dd",target,speed)); }
+bool Drive_moveXY(JointTarget target,double a,double b)
 {
-    auto stopped = require(PyObject_CallMethod(field, "stop", nullptr));
-    return PyObject_IsTrue(stopped.get()) == 1;
+    return accepted(PyObject_CallMethod(field,"move_xy","dddd",target.j2Deg,target.j3Deg,a,b));
 }
+bool Drive_magnet(bool on) { return accepted(PyObject_CallMethod(field,"magnet","i",int(on))); }
+bool Drive_wait(int ms) { return accepted(PyObject_CallMethod(field,"hold_wait","i",ms)); }
+bool Drive_stop() { return accepted(PyObject_CallMethod(field,"stop",nullptr)); }
 
-//---------接续已确认棋局区---------
-static void readHistory(const StaticParams &staticParams, chess::Game &game)
+static std::string boardText(const Board &board)
 {
-    auto saved = require(PyObject_CallMethod(field, "resume_history", nullptr));
-    const char *history = PyUnicode_AsUTF8(saved.get());
-    if (!history) require(nullptr);
-    if (!*history) return;
-
-    // 用临时棋局逐手重放，从保存的起始盘面开始。
-    chess::Game restored;
-    chess::Board start;
-    auto initial = require(PyObject_CallMethod(field, "resume_board", nullptr));
-    if (!PyList_Check(initial.get()) || PyList_Size(initial.get()) != Rows)
-        throw std::runtime_error("续局起始盘面行数有误");
-    // 按黑方底线到红方底线的顺序读取十行，每行是九个棋子编码。
-    for (int row = 0; row < Rows; ++row)
-    {
-        Py_ssize_t size = 0;
-        const char *text = PyUnicode_AsUTF8AndSize(PyList_GetItem(initial.get(), row), &size);
-        if (!text) require(nullptr);
-        if (size != Columns) throw std::runtime_error("续局起始盘面列数有误");
-        std::memcpy(start[row].data(), text, Columns);
-    }
-    if (!chess::Game_reset(restored, start, staticParams.redToMove, staticParams.humanRed))
-        throw std::runtime_error("续局起始盘面无效");
-    std::istringstream moves(history);
     std::string text;
-    while (moves >> text)
-    {
-        if (!chess::Game_replay(restored, text)) throw std::runtime_error("无法重放已有走法 " + text);
-    }
-    // 完整棋谱重放成功后，才用它替换本局的已确认状态。
-    game = std::move(restored);
+    for (const auto &row : board) text.append(row.data(), row.size());
+    return text;
 }
 
-//---------板端推理回复区---------
-// RGB 和帧号发给板端；解码时 packet 仍持有三路 INT8 数据。
-static void inferPieces(const cv::Mat &input, const std::string &frameId, std::vector<Detection> &pieces)
+bool Operator_prepare() { return accepted(PyObject_CallMethod(field,"prepare",nullptr)); }
+bool Operator_confirmOpening(const Board &board)
+{
+    return accepted(PyObject_CallMethod(field,"confirm_opening","s",boardText(board).c_str()));
+}
+bool Operator_running() { return running; }
+void Operator_note(const char *message) { std::cerr << message << '\n'; }
+void Operator_show(const ChessGame &game)
+{
+    require(PyObject_CallMethod(field,"state","ssi",game.history.c_str(),boardText(game.board).c_str(),int(game.result)));
+}
+Command Operator_read(const ChessGame &game, const MoveList &legal, Move &move)
+{
+    std::string moves;
+    for (const Move &choice : legal) moves += Chess_toUci(choice) + " ";
+    try
+    {
+        auto reply = require(PyObject_CallMethod(field,"command","sss",moves.c_str(),
+                                  game.history.c_str(),boardText(game.board).c_str()));
+        const char *value = PyUnicode_AsUTF8(reply.get());
+        if (!value) require(nullptr);
+        std::string text(value);
+        if (text.empty() || text == "ready") return HandMoved;
+        if (text == "resign") return Resign;
+        if (text == "draw") return AgreeDraw;
+        if (text != "quit") { Chess_parseUci(text, move); return Select; }
+    }
+    catch (const std::exception &error) { Operator_note(error.what()); }
+    running = false;
+    return Quit;
+}
+
+bool UciPipe_open(const std::string &dir) { return accepted(PyObject_CallMethod(field,"engine_open","s",dir.c_str())); }
+bool UciPipe_write(const std::string &text, int timeoutMs)
+{
+    deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(timeoutMs);
+    return accepted(PyObject_CallMethod(field,"engine_write","s",text.c_str()));
+}
+bool UciPipe_readLine(std::string &line)
+{
+    auto left = std::chrono::duration<double>(deadline - std::chrono::steady_clock::now()).count();
+    if (left <= 0 || !running) return false;
+    try
+    {
+        auto reply=require(PyObject_CallMethod(field,"engine_line","d",left));
+        const char *text=PyUnicode_AsUTF8(reply.get());
+        if (!text) require(nullptr);
+        line=text;
+        return true;
+    }
+    catch (const std::exception &error) { Operator_note(error.what()); return false; }
+}
+void UciPipe_close() { accepted(PyObject_CallMethod(field,"close_engine",nullptr)); }
+
+void Camera_open()
+{
+    ReleaseGil release;
+    camera.open(streamUrl, cv::CAP_FFMPEG,
+                {cv::CAP_PROP_OPEN_TIMEOUT_MSEC, 5000, cv::CAP_PROP_READ_TIMEOUT_MSEC, 5000});
+}
+cv::Mat Camera_read()
+{
+    ReleaseGil release;
+    camera.read(original);
+    return original;
+}
+void Camera_close()
+{
+    ReleaseGil release;
+    camera.release();
+    original.release();
+}
+bool Yolo_open(std::string path)
+{
+    visionReady=accepted(PyObject_CallMethod(field,"open_vision","s",path.c_str()));
+    return visionReady;
+}
+
+// 原硬件服务的张量解包和校验，保留发布版的坐标与量化规则。
+static void inferPieces(const cv::Mat &input, const std::string &frameId, cv::Point crop, std::vector<Detection> &pieces)
 {
     auto packet = require(PyObject_CallMethod(field, "infer", "y#s", input.ptr<char>(),
                                                Py_ssize_t(input.total() * input.elemSize()), frameId.c_str()));
@@ -166,220 +198,43 @@ static void inferPieces(const cv::Mat &input, const std::string &frameId, std::v
         offset += bytes;
     }
     if (offset != size_t(size)) throw std::runtime_error("NPU回复有多余数据");
-    pieces = Vision_decode(heads, cropOrigin);
+    pieces = Vision_decode(heads, crop);
 }
 
-//---------取帧、推理与预览区---------
-void Vision_observe(uint64_t &frameId, std::vector<Detection> &pieces)
+bool Yolo_run(const cv::Mat &rgb, cv::Point crop, std::vector<Detection> &pieces)
 {
-    if (!gameRunning) return;
-    if (!camera.isOpened()) camera.open(streamUrl);
     try
     {
-        // source 保存 BGR 原图，input 保存送往 NPU 的 640×640 RGB 像素。
-        cv::Mat source;
-        camera.read(source);
-        // 第一次取图失败时重连一次，再失败就交给对局提示。
-        if (source.empty())
-        {
-            if (!gameRunning) return;
-            std::cout << "相机未读到画面，正在重新连接。" << std::endl;
-            camera.open(streamUrl);
-            camera.read(source);
-            if (source.empty()) throw std::runtime_error("重连后仍未读到画面");
-        }
-        if (!gameRunning) return;
-        // 给本帧分配标识，把 RGB 缓冲和帧号一起送给板端推理。
-        cv::Mat input = Vision_prepare(source, cropOrigin);
-        frameId = ++frameNumber;
-        inferPieces(input, std::to_string(frameId), pieces);
-        Vision_draw(source, pieces);
-        // 将带框画面压成 JPEG，通过内存回调交给面板。
+        inferPieces(rgb, std::to_string(++frameNumber), crop, pieces);
+        Vision_draw(original, pieces);
         std::vector<unsigned char> jpeg;
-        if (!cv::imencode(".jpg", source, jpeg)) throw std::runtime_error("无法编码预览");
-        require(PyObject_CallMethod(field, "preview", "y#", jpeg.data(), Py_ssize_t(jpeg.size())));
-
-    }
-    catch (...)
-    {
-        camera.release();
-        throw;
-    }
-}
-
-//---------引擎查询区---------
-void Engine_query(const chess::Game &game, chess::MoveList &legal, chess::Move &choice)
-{
-    // 把起始 FEN、已确认棋谱和是否轮到电脑交给 Python 查询皮卡鱼。
-    auto query = require(PyObject_CallMethod(field, "engine", "ssi", game.baseFen.c_str(), game.history.c_str(),
-                                             int(game.redToMove != game.humanRed)));
-    PyObject *moves = PyTuple_GetItem(query.get(), 0);
-    PyObject *best = PyTuple_GetItem(query.get(), 1);
-    if (!moves || !best) require(nullptr);
-    // 把引擎的四字符走法逐条转回 C++ 数字行列，再单独读取本轮应手。
-    legal.clear();
-    for (Py_ssize_t n = 0; n < PyList_Size(moves); ++n)
-    {
-        const char *uci = PyUnicode_AsUTF8(PyList_GetItem(moves, n));
-        if (!uci) require(nullptr);
-        chess::Move move;
-        if (!chess::parseMove(uci, move)) throw std::runtime_error("引擎合法走法格式错误");
-        legal.push_back(move);
-    }
-    const char *result = PyUnicode_AsUTF8(best);
-    if (!result) require(nullptr);
-    choice = {};
-    if (*result && !chess::parseMove(result, choice)) throw std::runtime_error("引擎应手格式错误");
-}
-
-//---------面板输出与输入区---------
-// 盘面按行展开为 90 个字符，交给 Python 显示或核对。
-static std::string boardText(const chess::Board &board)
-{
-    std::string text;
-    for (const auto &row : board) text.append(row.data(), Columns);
-    return text;
-}
-
-// Python 直接取得盘面。玩家选棋时再交付数字合法表。
-void Operator_show(const DynamicParams &s, const std::string &message, const chess::MoveList *choices)
-{
-    std::string board = boardText(s.game.board);
-    // 等待第一帧时只填面板占位内容。
-    std::string frame = s.lastFrameId ? std::to_string(s.lastFrameId) : "";
-    std::string observed = frame.empty() ? std::string(Rows * Columns, '?') : boardText(s.observed);
-    auto legal = require(PyList_New(choices ? choices->size() : 0));
-    if (choices)
-        for (size_t i = 0; i < choices->size(); ++i)
         {
-            const chess::Move &m = (*choices)[i];
-            auto item = require(Py_BuildValue("((ii)(ii))", m.fromRow, m.fromCol, m.toRow, m.toCol));
-            PyList_SET_ITEM(legal.get(), i, item.release());
+            ReleaseGil release;
+            if (!cv::imencode(".jpg", original, jpeg)) return false;
         }
-    require(PyObject_CallMethod(field, "state", "sssssiiiO", message.c_str(), frame.c_str(),
-                                s.game.history.c_str(), board.c_str(), observed.c_str(), int(s.game.result),
-                                int(s.pending), int(s.stable), legal.get()));
-}
-
-// 输入结束或被打断时，由对局统一收尾。
-static Ref operatorReply(PyObject *value)
-{
-    if (!value && (PyErr_ExceptionMatches(PyExc_EOFError) || PyErr_ExceptionMatches(PyExc_KeyboardInterrupt)))
-    {
-        PyErr_Clear();
-        gameRunning = 0;
-        return {};
+        require(PyObject_CallMethod(field,"preview","y#",jpeg.data(),Py_ssize_t(jpeg.size())));
+        return true;
     }
-    return require(value);
+    catch (const std::exception &error) { Operator_note(error.what()); return false; }
 }
 
-bool Operator_prepare()
+void Yolo_close()
 {
-    return gameRunning;
-}
-
-bool Operator_confirmOpening(const chess::Board &initial)
-{
-    std::string observed = boardText(initial);
-    auto answer = operatorReply(PyObject_CallMethod(field, "confirm_opening", "s", observed.c_str()));
-    if (answer.get() == Py_None) gameRunning = 0;
-    return answer.get() == Py_True;
-}
-
-Command Operator_read(const std::string &prompt, chess::Move *move)
-{
-    auto answer = operatorReply(PyObject_CallMethod(field, "command", "si", prompt.c_str(), int(move != nullptr)));
-    if (!answer) return Command::Quit;
-    const char *text = PyUnicode_AsUTF8(answer.get());
-    if (!text) require(nullptr);
-    Command command = Command_parse(text, move);
-    if (command == Command::Invalid) throw std::runtime_error("未识别的终端命令");
-    if (command == Command::Quit) gameRunning = 0;
-    return command;
-}
-
-//---------USB-CAN 动作执行区---------
-bool Robot_execute(const std::string &purpose, const chess::Move &move, const std::vector<PickStep> &steps)
-{
-    if (!gameRunning) return false;
-    // 按计划顺序传出动作类型、轴掩码、三个驱动角（度）和停留时间（毫秒）。
-    auto actions = require(PyList_New(steps.size()));
-    for (size_t i = 0; i < steps.size(); ++i)
-    {
-        const PickStep &s = steps[i];
-        // 旧台架把抬升编码成 Move + 掩码 1，普通动作沿用掩码 7。
-        bool lift = s.action == PickAction::LiftZ;
-        auto item = require(Py_BuildValue("(iidddi)", int(lift ? PickAction::Move : s.action), lift ? 1 : 7, s.target[0], s.target[1],
-                                          s.target[2], s.durationMs));
-        PyList_SET_ITEM(actions.get(), i, item.release());
-    }
-    // 走法文字用于标记这次搬棋，Python 执行的机械目标来自 actions。
-    std::string moveText = chess::uci(move); // 准备阶段的记录留空。
-    auto done = require(PyObject_CallMethod(field, "execute", "ssO", purpose.c_str(), moveText.c_str(), actions.get()));
-    return PyObject_IsTrue(done.get()) == 1;
+    if (visionReady) accepted(PyObject_CallMethod(field,"close_vision",nullptr));
+    visionReady=false;
 }
 } // namespace scara
 
-//---------DLL 入口区---------
-static void loadFieldSite(const char *text, size_t size, scara::StaticParams &staticParams)
-{
-    staticParams.thinkMs = 650;
-    staticParams.engineDir = "/userdata/scara-live-match-20261117/engine";
-    scara::Site_parse(std::string_view(text, size), staticParams);
-}
-
-// 两个入口接收同一份 TOML 快照，防止开局前编辑文件导致驱动端参数不一致。
-extern "C" __declspec(dllexport) PyObject *usb_installation(const char *text, size_t size)
+extern "C" __declspec(dllexport)
+int run_usb_game(PyObject *callbacks,const char *installation,const char *model,const char *camera)
 {
     using namespace scara;
-    StaticParams staticParams;
-    try { loadFieldSite(text, size, staticParams); }
-    catch (const std::exception &error) { PyErr_SetString(PyExc_ValueError, error.what()); return nullptr; }
-    // 交付机械参考与臂长、Z 工作层、观察位、三轴限幅、吸合时间和 CAD 采样数据。
-    return Py_BuildValue("{s:(dddddd),s:(dd),s:(ddd),s:d,s:(dd),s:(ddd),s:(ddd),s:i,s:y#,s:i,s:i,s:s}",
-        "arm", staticParams.arm.shoulder.driveRefDeg, staticParams.arm.elbow.driveRefDeg, staticParams.arm.shoulder.jointRefRad, staticParams.arm.elbow.jointRefRad,
-        staticParams.arm.shoulder.jointPerDrive, staticParams.arm.elbow.jointPerDrive,
-        "arm_lengths_mm", staticParams.arm.upperMm, staticParams.arm.forearmMm,
-        "z", staticParams.heights.pickupDeg, staticParams.heights.travelDeg, staticParams.heights.releaseDeg, "clearance_deg", staticParams.heights.clearanceDeg,
-        "park", staticParams.park.j2Deg, staticParams.park.j3MotorDeg,
-        "velocity", staticParams.motion.velocity[0], staticParams.motion.velocity[1], staticParams.motion.velocity[2],
-        "acceleration", staticParams.motion.acceleration[0], staticParams.motion.acceleration[1], staticParams.motion.acceleration[2],
-        "grip_ms", staticParams.heights.gripDwellMs, "cad", cadSamples, Py_ssize_t(sizeof(cadSamples)),
-        "skill_level", staticParams.skillLevel, "think_ms", staticParams.thinkMs,
-        "engine_directory", staticParams.engineDir.c_str());
-}
-
-// Python 传入本局设备对象与模型路径，DLL 使用与板端相同的 Match_run。
-extern "C" __declspec(dllexport) int run_usb_game(PyObject *callbacks, const char *modelPath,
-                                                const char *text, size_t size, const char *cameraUrl)
-{
-    scara::StaticParams staticParams;
-    scara::DynamicParams dynamicParams;
-    scara::field = callbacks;
-    int result = 1;
-    try
-    {
-        loadFieldSite(text, size, staticParams);
-        scara::streamUrl = cameraUrl;
-        scara::cropOrigin = staticParams.visionCropOrigin;
-        // 现场台架允许棋子中心偏离交点 0.45 格。
-        staticParams.layout.assignmentTolerance = .45;
-
-        // 接续棋谱属于台架入口。对局收到的 game 已包含完整历史。
-        scara::gameRunning = 1;
-        std::string failure;
-        try
-        {
-            scara::readHistory(staticParams, dynamicParams.game);
-            // 准备 NPU 会话。机械动作随后由对局完成格点计算后发出。
-            scara::require(PyObject_CallMethod(scara::field, "open", "s", modelPath));
-        }
-        catch (const std::exception &error) { if (scara::gameRunning) failure = error.what(); }
-        result = scara::gameRunning && failure.empty() ? scara::Match_run(staticParams, dynamicParams)
-                                                       : scara::Match_finish(dynamicParams, failure);
-    }
-    catch (const std::exception &error) { PyErr_SetString(PyExc_RuntimeError, error.what()); }
-    // 对局结束后解除设备对象与本次调用的关联。
-    scara::field = nullptr;
-    return result;
+    field=callbacks;
+    streamUrl=camera;
+    running=true;
+    frameNumber=0;
+    int code=Runtime_run(installation,model);
+    if (!accepted(PyObject_CallMethod(field,"close",nullptr))) code=1;
+    field=nullptr;
+    return code;
 }

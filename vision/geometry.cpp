@@ -1,8 +1,8 @@
 // 固定棋盘的三步流程是用三点标定交点、把本帧棋子归格、绘制格点预览。
 #include "geometry.hpp"
+#include "capture.hpp"
 #include <opencv2/imgproc.hpp>
 #include <cmath>
-
 namespace scara
 {
 //---------取三个标定点，生成90个交点---------
@@ -92,7 +92,7 @@ BoardObservation Geometry_assign(const Geometry &board, const std::vector<Detect
         }
         // 同格只接受一枚棋子；第二枚落入同格时，标出冲突供操作者恢复。
         char &square = frame.cells[cell.y][cell.x];
-        if (square == '.') square = chess::PieceSymbols[piece.classId];
+        if (square == '.') square = PieceSymbols[piece.classId];
         else
         {
             square = '?';
@@ -102,7 +102,6 @@ BoardObservation Geometry_assign(const Geometry &board, const std::vector<Detect
     return frame;
 }
 
-//---------在原图上画出交点---------
 cv::Mat Geometry_draw(const cv::Mat &source, const Geometry &board)
 {
     // 在原图副本上画标记，识别所用的原图仍可继续使用。
@@ -118,5 +117,4 @@ cv::Mat Geometry_draw(const cv::Mat &source, const Geometry &board)
         }
     return image;
 }
-
 } // namespace scara

@@ -1,30 +1,36 @@
-#include "rv1106.hpp"
-#include "site.hpp"
-#include <exception>
-#include <iostream>
-
-//---------对局启动区---------
-int main(int argc, char **argv)
+#include "game.hpp"
+#include "os/operator.hpp"
+#include "os/drive.hpp"
+#include "chess/engine.hpp"
+#include "vision/capture.hpp"
+namespace scara
 {
-    using namespace scara;
-    if (argc < 2)
+//---------主循环区---------
+int Game_run(const std::string &installation, const std::string &model)
+{
+    SiteConfig site;
+    if (!Site_load(installation, site))
     {
-        std::cerr << "请提供 RKNN 模型路径。\n";
-        return 2;
-    }
-
-    StaticParams site;
-    DynamicParams match;
-    try
-    {
-        Site_loadFile(site);
-        RV1106_configure(argv[1], site.visionCropOrigin, site.engineDir,
-                         site.skillLevel, site.thinkMs, site.motion);
-    }
-    catch (const std::exception &error)
-    {
-        std::cerr << error.what() << '\n';
+        Operator_note("安装表无效，请核对标定、行程与弃子位参数");
         return 1;
     }
-    return Match_run(site, match);
+    ChessGame game;
+    bool ok = Game_open(site, model, game);
+    while (ok && Operator_running() && game.result == Playing) ok = Game_playTurn(site, model, game);
+    bool closed = Game_close();
+    return ok && closed ? 0 : 1;
+}
+
+//---------收尾区---------
+bool Game_close()
+{
+    // 停车和关磁分别确认，通信故障时也尝试关磁。
+    bool stopped = Drive_stop();
+    bool off = Drive_magnet(false);
+    Engine_close();
+    Camera_close();
+    Yolo_close();
+    if (!stopped || !off) Operator_note("停车或磁铁关断未确认");
+    return stopped && off;
+}
 }

@@ -1,12 +1,20 @@
+// 从安装表一次性生成格点与驱动目标。
 #pragma once
-#include "game.hpp"
-#include <string_view>
-
+#include "motion/move.hpp"
+#include "vision/geometry.hpp"
 namespace scara
 {
-// 安装文件只在入口读取，运动和棋局使用解出的数值。
-// 对局读取本机表；巡点和离线验证可以指定文件。
-void Site_loadFile(StaticParams &staticParams, const std::string &path = {});
-void Site_parse(std::string_view text, StaticParams &staticParams);
-ArmGeometry Site_loadArm(const std::string &path);
+struct SiteConfig
+{
+    ArmModel arm;
+    Geometry board;
+    JointTarget cells[Rows][Columns]{}, observe, discard;
+    WorkHeights heights;
+    SpeedLimits speed;
+    cv::Point crop, discardSide;
+    bool redToMove = true, humanRed = true;
+    int skillLevel = 20, thinkMs = 1000;
+    std::string engineDir;
+};
+bool Site_load(const std::string &path, SiteConfig &site);
 }

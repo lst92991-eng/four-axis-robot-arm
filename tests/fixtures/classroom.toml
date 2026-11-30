@@ -1,0 +1,30 @@
+# 仅用于仿真。弃子位为盘外演示点，实体位置另行示教。
+[arm]
+upper_mm = 275
+forearm_mm = 275
+j3_ratio = -0.3333333333333333
+dual_left_deg = [-187.905, -744.564]
+dual_right_deg = [-16.454, 84.310]
+
+[z]
+touch_deg = -20225.761
+travel_deg = -17427.851
+grip_ms = 420
+
+[motion]
+observe_deg = [-133.087, -760.033]
+discard_deg = [-60, -350]
+speed_deg_s = [4800, 72, 216]
+
+[camera]
+crop_px = [375, 8]
+
+[board]
+red_left   = [522.90, 611.63, -138.230, -602.357]
+red_right  = [519.89, 117.44, -184.306, -606.642]
+black_left = [1028.05, 600.44, -133.087, -760.033]
+
+[game]
+human_red = false
+red_to_move = true
+think_ms = 100

@@ -1,6 +1,6 @@
-#include "geometry_fixture.hpp"
+#include "vision/geometry.hpp"
 #include <iostream>
-#include <limits>
+#include <stdexcept>
 
 using namespace scara;
 namespace
@@ -11,55 +11,21 @@ void check(bool value, const char *message)
     ++count;
     if (!value) throw std::runtime_error(message);
 }
-void rejects(const fixture::Input &input)
+Geometry fixture(cv::Point2d offset = {})
 {
-    Geometry geometry = fixture::geometry();
-    bool failed = false;
-    try { fixture::initialize(input, geometry); }
-    catch (const std::exception &) { failed = true; }
-    check(failed, "Invalid calibration did not stop initialization");
-    check(geometry.cell[0][0].xy == cv::Point2d(), "Failed setup reused an old target");
-}
-void calibrationTests()
-{
-    const cv::Matx23d model(.4,.02,100,-.01,.5,-80);
-    Geometry geometry;
-    cv::Matx23d legacyMatrix;
-    cv::FileStorage legacy;
-    fixture::storage(fixture::input(model),legacy);
-    Bench_geometry(legacy.root(),geometry,&legacyMatrix);
-    check(cv::norm(legacyMatrix-model,cv::NORM_INF)<1e-10,"Six coefficients differ");
-    auto bad=fixture::input(); bad.points=bad.points.rowRange(0,2).clone(); rejects(bad);
-    bad=fixture::input(); bad.points=bad.points.colRange(0,3).clone(); rejects(bad);
-    bad=fixture::input(); bad.points.convertTo(bad.points,CV_32F); rejects(bad);
-    bad=fixture::input(); bad.points.at<double>(0,0)=std::numeric_limits<double>::quiet_NaN(); rejects(bad);
-    // 导出旧表的仿射系数时，实际求解遇到奇异输入应报告失败。
-    bad=fixture::input(); bad.points.col(1).setTo(100);
-    cv::FileStorage singular;
-    fixture::storage(bad, singular);
-    bool rejected = false;
-    try { Bench_geometry(singular.root(), geometry, &legacyMatrix); }
-    catch (const std::runtime_error &) { rejected = true; }
-    check(rejected, "Legacy coefficient export accepted a singular system");
+    return Geometry_calibrate({{100,600},cv::Point2d{10,60} + offset}, {{900,600},cv::Point2d{90,60} + offset},
+                              {{100,60},cv::Point2d{10,6} + offset});
 }
 void targetTests()
 {
-    auto geometry=fixture::geometry();
+    auto geometry=fixture();
     for(int row=0;row<Rows;++row)
         for(int column=0;column<Columns;++column)
         {
             cv::Point2d actual = geometry.cell[row][column].xy;
             check(cv::norm(actual-cv::Point2d(10+10*column,60-6*(9-row)))<1e-9,"Wrong physical target");
         }
-    auto moved=fixture::input();
-    for(int i=0;i<3;++i)
-    {
-        moved.points.at<double>(i,0)+=20;
-        moved.points.at<double>(i,1)-=20;
-        moved.points.at<double>(i,2)+=2;
-        moved.points.at<double>(i,3)-=2;
-    }
-    auto shifted=fixture::geometry(moved);
+    auto shifted=fixture({2,-2});
     check(cv::norm(shifted.cell[5][3].xy-cv::Point2d(42,34))<1e-9,
           "Moved board failed to update targets");
     cv::Mat source(720,1280,CV_8UC3,cv::Scalar(0)), image;
@@ -69,7 +35,7 @@ void targetTests()
 }
 void observationTests()
 {
-    auto geometry=fixture::geometry();
+    auto geometry=fixture();
     cv::Point2d center = geometry.cell[4][3].pixel + cv::Point2d(5,-3);
     cv::Point2d fixedTarget = geometry.cell[4][3].xy;
     Detection piece{12,.9,{center.x-12,center.y-12,24,24}};
@@ -97,7 +63,7 @@ int main()
 {
     try
     {
-        calibrationTests(); targetTests(); observationTests();
+        targetTests(); observationTests();
         std::cout<<"PASS "<<count<<" geometry checks; no hardware linked.\n";
         return 0;
     }

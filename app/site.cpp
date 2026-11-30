@@ -1,165 +1,81 @@
-// 从本机安装表取出一次对局需要的数值。旧文件由 15-site 在安装时转换。
+// 由实测电机角算出三点毫米，再预算整张格点目标。
 #include "site.hpp"
+#include "vision/capture.hpp"
+#define TOML_EXCEPTIONS 0
 #include <toml++/toml.hpp>
+#include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <filesystem>
-#include <stdexcept>
-
+#include <fstream>
+#include <limits>
 namespace scara
 {
-using View = toml::node_view<const toml::node>;
-
-//---------输入数值区---------
-static double number(View value, const char *name)
+using Node = toml::node_view<const toml::node>;
+static double number(Node value) { return value.value<double>().value_or(std::numeric_limits<double>::quiet_NaN()); }
+static bool pair(Node value, JointTarget &out)
 {
-    double n = value.value<double>().value_or(NAN);
-    if (value.is_number() && std::isfinite(n)) return n;
-    throw std::runtime_error(std::string("需要有限数值：") + name);
+    out = {number(value[0]), number(value[1])};
+    return std::isfinite(out.j2Deg) && std::isfinite(out.j3Deg);
 }
-
-template<size_t N>
-static std::array<double, N> numbers(View array, const char *name)
+static BoardPoint corner(Node value, const ArmModel &arm)
 {
-    if (!array.is_array() || array.as_array()->size() != N) throw std::runtime_error(std::string("数组长度错误：") + name);
-    std::array<double, N> result;
-    for (size_t i = 0; i < N; ++i) result[i] = number(array[i], name);
-    return result;
+    return {{number(value[0]), number(value[1])}, Arm_forward(arm, {number(value[2]), number(value[3])})};
 }
-
-static int integer(double n, int min, int max, const char *name)
+//---------读取安装表和生成格点区---------
+bool Site_load(const std::string &path, SiteConfig &site)
 {
-    if (n >= min && n <= max && n == std::floor(n)) return static_cast<int>(n);
-    throw std::runtime_error(std::string("需要范围内的整数：") + name);
-}
+    std::ifstream input(std::filesystem::u8path(path));
+    auto parsed = toml::parse(input, path);
+    if (!parsed) return false;
+    const auto &table = parsed.table();
+    auto arm = table["arm"], z = table["z"], motion = table["motion"], game = table["game"];
+    JointTarget left, right;
+    site.arm.upperMm = number(arm["upper_mm"]);
+    site.arm.forearmMm = number(arm["forearm_mm"]);
+    site.arm.j2Ratio = arm["j2_ratio"].value_or(0.0);
+    site.arm.j3Ratio = number(arm["j3_ratio"]);
+    if (!pair(arm["dual_left_deg"], left) || !pair(arm["dual_right_deg"], right) ||
+        !Arm_calibrate(site.arm, left, right)) return false;
 
-//---------J2、J3 机械参考区---------
-static JointCalibration readJoint(View axis)
-{
-    double drive = number(axis["drive_deg"], "驱动读数");
-    double angle = number(axis["joint_deg"], "机械角");
-    return {drive, angle * (CV_PI / 180.0), number(axis["ratio"], "转角比例")};
-}
+    double touch = number(z["touch_deg"]);
+    auto &h = site.heights;
+    h = {touch, z["release_deg"].value_or(touch), number(z["travel_deg"]), z["grip_ms"].value_or(420)};
+    auto speed = motion["speed_deg_s"];
+    site.speed = {number(speed[0]), number(speed[1]), number(speed[2])};
+    if (!(h.travelDeg > h.pickupDeg && h.travelDeg > h.releaseDeg) ||
+        !std::isfinite(h.travelDeg - std::min(h.pickupDeg, h.releaseDeg)) || h.gripMs < 0) return false;
+    if (!(site.speed.zDegS > 0 && site.speed.zDegS <= 4800 &&
+          site.speed.j2DegS > 0 && site.speed.j2DegS <= 1440 &&
+          site.speed.j3DegS > 0 && site.speed.j3DegS <= 1440)) return false;
+    if (!pair(motion["observe_deg"], site.observe) || !pair(motion["discard_deg"], site.discard)) return false;
 
-static ArmGeometry readArm(const toml::table &site)
-{
-    ArmGeometry arm;
-    arm.upperMm = number(site["j2"]["link_mm"], "大臂长度");
-    arm.forearmMm = number(site["j3"]["link_mm"], "小臂长度");
-    arm.shoulder = readJoint(site["j2"]);
-    arm.elbow = readJoint(site["j3"]);
-    if (arm.upperMm <= 0 || arm.forearmMm <= 0) throw std::runtime_error("两段臂长须为正");
-    if (arm.shoulder.jointPerDrive == 0 || arm.elbow.jointPerDrive == 0) throw std::runtime_error("转角比例须非零");
-    return arm;
-}
+    auto crop = table["camera"]["crop_px"];
+    site.crop = {crop[0].value_or(-1), crop[1].value_or(-1)};
+    if (site.crop.x < 0 || site.crop.y < 0 || site.crop.x > ImageWidth - YoloSize ||
+        site.crop.y > ImageHeight - YoloSize) return false;
+    site.humanRed = game["human_red"].value_or(true);
+    site.redToMove = game["red_to_move"].value_or(true);
+    site.skillLevel = std::clamp(game["skill_level"].value_or(20), 0, 20);
+    site.thinkMs = std::clamp(game["think_ms"].value_or(1000), 1, 10000);
+    site.engineDir = game["engine_dir"].value_or("engine/pikafish-2023-03-05");
 
-//---------J1 工作高度区---------
-static WorkHeights readHeights(View z)
-{
-    double touch = number(z["touch_deg"], "贴子角");
-    WorkHeights h = WorkHeights_fromContact(touch);
-    if (z["carry_deg"]) h.travelDeg = number(z["carry_deg"], "搬运角");
-    h.clearanceDeg = z["clearance_deg"] ? number(z["clearance_deg"], "净空角") : h.travelDeg;
-    if (z["release_deg"]) h.releaseDeg = number(z["release_deg"], "释放角");
-    if (auto ms = z["grip_dwell_ms"]) h.gripDwellMs = integer(ms.value_exact<int64_t>().value_or(-1), 0, INT32_MAX, "吸合毫秒");
-    // 本机 J1 驱动角增大是抬升。三个工作层须位于贴子角的上方或贴子层。
-    if (!(touch < h.clearanceDeg && h.clearanceDeg <= h.travelDeg))
-        throw std::runtime_error("净空高度须在贴子与搬运高度之间");
-    if (!(touch <= h.releaseDeg && h.releaseDeg <= h.clearanceDeg))
-        throw std::runtime_error("释放高度超出净空范围");
-    return h;
-}
-
-//---------棋盘标定区---------
-static BoardPoint corner(View board, const char *name)
-{
-    auto [u, v, x, y] = numbers<4>(board[name], name);
-    if (u < 0 || u >= ImageWidth || v < 0 || v >= ImageHeight) throw std::runtime_error(std::string("角点超出原图：") + name);
-    return {{u, v}, {x, y}};
-}
-
-//---------相机裁剪区---------
-static cv::Point cropPoint(View crop)
-{
-    auto [left, top] = numbers<2>(crop, "camera.crop_px");
-    int x = integer(left, 0, ImageWidth - YoloSize, "取景 X");
-    int y = integer(top, 0, ImageHeight - YoloSize, "取景 Y");
-    return {x, y};
-}
-
-static cv::Point readCrop(const toml::table &site)
-{
-    if (auto crop = site["camera"]["crop_px"]) return cropPoint(crop);
-
-    // 旧安装表省略裁剪坐标时，从随项目安装的 TOML 读固定机位值。
-    const auto defaults = toml::parse_file(SCARA_CONFIG_DIR "/installation.toml");
-    return cropPoint(defaults["camera"]["crop_px"]);
-}
-
-//---------完整安装表区---------
-static void readSite(const toml::table &site, StaticParams &staticParams)
-{
-    // 旧整表先经 15-site 迁移，尤其是现场示教的搬运高度。
-    for (const char *old : {"arm","vision","z.pickup_deg","z.travel_deg","motion.park_deg","motion.discard_xy_mm",
-                            "motion.velocity_deg_s","motion.acceleration_deg_s2","camera.roi","board.points"})
-        if (site.at_path(old)) throw std::runtime_error(std::string("请用 15-site 导入旧字段 ") + old);
-    staticParams.arm = readArm(site);
-    staticParams.heights = readHeights(site["z"]);
-    auto board = site["board"];
-    BoardPoint redLeft = corner(board, "red_left");
-    BoardPoint redRight = corner(board, "red_right");
-    BoardPoint blackLeft = corner(board, "black_left");
-    // 三点在像素和基座两个平面中都必须展开成棋盘。
+    auto board = table["board"];
+    BoardPoint redLeft = corner(board["red_left"], site.arm);
+    BoardPoint redRight = corner(board["red_right"], site.arm);
+    BoardPoint blackLeft = corner(board["black_left"], site.arm);
+    // 缺失坐标或重叠的标定点无法建立棋盘。
     double pixelArea = (redRight.pixel - redLeft.pixel).cross(blackLeft.pixel - redLeft.pixel);
-    double baseArea = (redRight.xy - redLeft.xy).cross(blackLeft.xy - redLeft.xy);
-    if (pixelArea == 0 || baseArea == 0 || !std::isfinite(baseArea))
-        throw std::runtime_error("三点标定退化，请重新示教红左、红右、黑左");
-    staticParams.layout = Geometry_calibrate(redLeft, redRight, blackLeft);
-
-    auto motion = site["motion"];
-    auto [j2, j3] = numbers<2>(motion["observe_deg"], "观察位");
-    auto [x, y] = numbers<2>(motion["discard_mm"], "弃子点");
-    staticParams.park = {j2, j3};
-    staticParams.capturePlaceMm = {x, y};
-    staticParams.motion.velocity = numbers<3>(motion["speed_deg_s"], "三轴限速");
-    staticParams.motion.acceleration = numbers<3>(motion["accel_deg_s2"], "三轴加速度");
-    if (!staticParams.motion.valid()) throw std::runtime_error("速度和加速度限制须为正");
-
-    staticParams.visionCropOrigin = readCrop(site);
-    auto game = site["game"];
-    staticParams.humanRed = game["human_red"].value_or(staticParams.humanRed);
-    staticParams.redToMove = game["red_to_move"].value_or(staticParams.redToMove);
-    staticParams.engineDir = game["engine_directory"].value_or(staticParams.engineDir);
-    if (auto level = game["skill_level"])
-        staticParams.skillLevel = integer(level.value_exact<int64_t>().value_or(-1), 0, 20, "Pikafish 棋力档");
-    if (auto ms = game["think_ms"]) staticParams.thinkMs = integer(ms.value_exact<int64_t>().value_or(0), 1, 60000, "思考毫秒");
+    if (!std::isfinite(pixelArea) || pixelArea == 0) return false;
+    site.board = Geometry_calibrate(redLeft, redRight, blackLeft);
+    cv::Point2d center = (blackLeft.xy + redRight.xy) / 2;
+    site.arm.forwardRad = std::atan2(center.y, center.x);
+    site.arm.transferPose = {site.arm.forwardRad * (180.0 / CV_PI) / site.arm.j2Ratio, site.arm.j3StraightDeg};
+    cv::Point2d discardOffset = Arm_forward(site.arm, site.discard) - blackLeft.xy;
+    site.discardSide = Geometry_boardSide(Geometry_gridPoint(discardOffset, site.board.rowStep.xy, site.board.columnStep.xy));
+    if (site.discardSide == cv::Point{}) return false;
+    for (int row = 0; row < Rows; ++row)
+        for (int col = 0; col < Columns; ++col)
+            if (!Arm_inverse(site.arm, site.board.cell[row][col].xy, site.cells[row][col])) return false;
+    return true;
 }
-
-static std::string defaultPath()
-{
-    if (const char *path = std::getenv("SCARA_SITE"); path && *path) return path;
-    const std::string root = SCARA_CONFIG_DIR;
-    const std::string measured = root + "/site/installation.toml";
-    if (std::filesystem::exists(std::filesystem::u8path(measured))) return measured;
-    if (std::filesystem::exists(std::filesystem::u8path(root + "/site/installation.site")) ||
-        std::filesystem::exists(std::filesystem::u8path(root + "/site/installation.hpp")))
-        throw std::runtime_error("请先用 15-site 将原示教迁移为 installation.toml");
-    throw std::runtime_error("缺少本机安装表，请用 15-site --install 保存三点和 Z 示教");
 }
-
-void Site_loadFile(StaticParams &staticParams, const std::string &path)
-{
-    readSite(toml::parse_file(path.empty() ? defaultPath() : path), staticParams);
-}
-
-void Site_parse(std::string_view text, StaticParams &staticParams)
-{
-    readSite(toml::parse(text), staticParams);
-}
-
-ArmGeometry Site_loadArm(const std::string &path)
-{
-    return readArm(toml::parse_file(path));
-}
-
-} // namespace scara

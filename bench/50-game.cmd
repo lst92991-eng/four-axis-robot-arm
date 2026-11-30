@@ -1,6 +1,6 @@
 @echo off
 setlocal
 set PYTHONDONTWRITEBYTECODE=1
-rem 启动棋盘面板，由页面选择开局或接续。--mock 使用离线演示。
+rem 使用现场安装表进入终端对局，故障停车退出。
 call "%~dp0_run.cmd" game %*
 exit /b %errorlevel%

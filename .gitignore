@@ -22,6 +22,8 @@ output/manual-control/
 temp/model-v3-release/
 temp/current-preview-run.txt
 temp/grid-fix/*.exe
+/config/site/
+
 # Continuous runtime data; selected immutable summaries/snapshots are archived explicitly.
 temp/rv1106-logs/**/frames.jsonl
 temp/rv1106-logs/**/detections.jsonl
