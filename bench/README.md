@@ -11,7 +11,7 @@
 | [20](20-grid90.cmd) | 空吸头定位 90 格，加 `--plan` 仅算角度。现场表可填 `[z].hover_deg`。 |
 | [21](21-pick90.cmd) | 用一颗棋子依次取放。用 `--start 3 4` 指定起点，加 `--plan` 仅算角度。 |
 | [30](30-vision-replay.cmd) | 回放保存的相机图像与 NPU 张量。 |
-| [40](40-game-sim.cmd) | C++ 对局仿真。用 `--all` 跑六个场景。 |
+| [40](40-game-sim.cmd) | C++ 对局仿真。用 `--all` 跑完整场景。 |
 | [50](50-game.cmd) | 终端对局。 `--plan` 运行离线示例。 |
 
 安装时填写 [TOML 模板](../config/installation.toml) 并存入 `config/site/installation.toml`。命令 20、21、50 也接受 `--site`。盘外弃子位需示教，离线规划缺省使用 [独立夹具](../tests/fixtures/classroom.toml)。实机端键入 `quit` 结束，成功核盘后才记谱。启用实机控制前核对整段换肘路径。

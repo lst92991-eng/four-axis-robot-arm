@@ -1,8 +1,7 @@
 // 同一套 Game_run 和 Vision_readBoard，设备侧输入来自固定离线场景。
 #include "app/game.hpp"
 #include "models/xiangqi14-local-v3/postprocess.hpp"
-#include "os/operator.hpp"
-#include "os/uci_pipe.hpp"
+#include "engine/uci_pipe.hpp"
 #include "tests/sim_drive.hpp"
 #include "vision/capture.hpp"
 #include <deque>
@@ -16,7 +15,6 @@ static std::string scenario;
 static ChessGame result;
 static std::deque<std::string> replies;
 static int reads=0, queries=0, closes=0;
-static bool continued = true;
 static int updates = 0;
 
 bool Operator_prepare() { return true; }
@@ -24,10 +22,8 @@ bool Operator_confirmOpening(const Board &seen) { return seen == initial; }
 Command Operator_read(const ChessGame &, const MoveList &, Move &)
 {
     if (scenario == "human") return HandMoved;
-    continued = false;
     return Quit;
 }
-bool Operator_running() { return continued; }
 void Operator_show(const ChessGame &game) { result = game; ++updates; }
 void Operator_note(const char *text) { std::cout << text << '\n'; }
 void Camera_open() {}
@@ -64,7 +60,7 @@ bool UciPipe_write(const std::string &line, int)
         {
             replies.push_back("a3a4: 1"); replies.push_back("Nodes searched: 1");
         }
-        else if (queries == 2 && scenario == "human")
+        else if (queries == 2 && (scenario == "human" || scenario == "quit"))
         {
             replies.push_back("a6a5: 1"); replies.push_back("Nodes searched: 1");
         }
@@ -103,18 +99,31 @@ int main(int argc, char **argv)
     if (!simStopped || simHolding || !closes) return 3;
     if (scenario == "lose") return code == 0 && result.result == BlackWon && result.history.empty() ? 0 : 5;
 
-    int grips=0;
-    for (const SimMove &step : simMoves)
+    int grips = 0, placements = 0;
+    for (size_t i = 0; i < simMoves.size(); ++i)
     {
+        const SimMove &step = simMoves[i];
         if (step.kind == 'x' && step.pose.zDeg != site.heights.travelDeg) return 7;
         if (step.kind == '+') ++grips;
+
+        // 取子等待或放子断电的下一条命令必须抬回搬运高度。
+        bool atRelease = step.kind == '-' && step.pose.zDeg == site.heights.releaseDeg;
+        if (atRelease) ++placements;
+        if (scenario != "drive" && (step.kind == 'w' || atRelease))
+        {
+            if (i + 1 == simMoves.size() || simMoves[i + 1].kind != 'z' ||
+                simMoves[i + 1].pose.zDeg != site.heights.travelDeg) return 9;
+        }
     }
     if (scenario == "landing" || scenario == "drive")
         return code == 1 && updates == 0 && result.history.empty() && grips == 1 ? 0 : 4;
+    if (scenario == "quit")
+        return code == 0 && updates == 1 && queries == 2 && result.result == Playing &&
+               result.history == "a3a4" && grips == 1 && placements == 1 ? 0 : 10;
     if (scenario == "human")
         return code == 0 && result.result == BlackWon && result.history == "a3a4 a6a5" &&
-               result.board == humanBoard && grips == 1 ? 0 : 6;
+               result.board == humanBoard && grips == 1 && placements == 1 ? 0 : 6;
     if (code != 0 || result.result != RedWon || result.history != "a3a4" || result.board != landed) return 7;
-    if (grips != (scenario == "capture" ? 2 : 1)) return 8;
+    if (grips != (scenario == "capture" ? 2 : 1) || placements != 1) return 8;
     return 0;
 }

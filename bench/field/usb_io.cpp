@@ -1,10 +1,8 @@
 // Windows 台架保留设备接口，课堂代码直接使用成段动作。
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
-#include "app/site.hpp"
-#include "os/drive.hpp"
-#include "os/operator.hpp"
-#include "os/uci_pipe.hpp"
+#include "app/game.hpp"
+#include "engine/uci_pipe.hpp"
 #include "models/xiangqi14-local-v3/postprocess.hpp"
 #include <opencv2/videoio.hpp>
 #include <opencv2/imgcodecs.hpp>
@@ -29,13 +27,12 @@ struct ReleaseGil
 };
 static std::string streamUrl;
 static uint64_t frameNumber = 0;
-static bool running = true, visionReady = false;
+static bool visionReady = false;
 static auto deadline = std::chrono::steady_clock::now();
 
 static Ref require(PyObject *p)
 {
     if (p) return Ref(p);
-    if (PyErr_ExceptionMatches(PyExc_KeyboardInterrupt)) running = false;
     PyObject *kind = nullptr, *error = nullptr, *trace = nullptr;
     PyErr_Fetch(&kind, &error, &trace);
     Ref a(kind), b(error), c(trace), detail(error ? PyObject_Str(error) : nullptr);
@@ -84,7 +81,6 @@ bool Operator_confirmOpening(const Board &board)
 {
     return accepted(PyObject_CallMethod(field,"confirm_opening","s",boardText(board).c_str()));
 }
-bool Operator_running() { return running; }
 void Operator_note(const char *message) { std::cerr << message << '\n'; }
 void Operator_show(const ChessGame &game)
 {
@@ -107,7 +103,6 @@ Command Operator_read(const ChessGame &game, const MoveList &legal, Move &move)
         if (text != "quit") { Chess_parseUci(text, move); return Select; }
     }
     catch (const std::exception &error) { Operator_note(error.what()); }
-    running = false;
     return Quit;
 }
 
@@ -120,7 +115,7 @@ bool UciPipe_write(const std::string &text, int timeoutMs)
 bool UciPipe_readLine(std::string &line)
 {
     auto left = std::chrono::duration<double>(deadline - std::chrono::steady_clock::now()).count();
-    if (left <= 0 || !running) return false;
+    if (left <= 0) return false;
     try
     {
         auto reply=require(PyObject_CallMethod(field,"engine_line","d",left));
@@ -231,9 +226,14 @@ int run_usb_game(PyObject *callbacks,const char *installation,const char *model,
     using namespace scara;
     field=callbacks;
     streamUrl=camera;
-    running=true;
     frameNumber=0;
-    int code=Runtime_run(installation,model);
+    int code = 1;
+    try { code = Game_run(installation, model); }
+    catch (const std::exception &error)
+    {
+        Operator_note(error.what());
+        Game_close();
+    }
     if (!accepted(PyObject_CallMethod(field,"close",nullptr))) code=1;
     field=nullptr;
     return code;

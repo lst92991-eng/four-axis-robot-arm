@@ -1,10 +1,18 @@
 #include "chess/engine.hpp"
-#include "os/uci_pipe.hpp"
+#include "engine/uci_pipe.hpp"
 #include <iostream>
 using namespace scara;
 int main(int argc, char **argv)
 {
+    if (argc == 3)
+    {
+        // 引擎进程仍在，但故意不给 uciok，验证超时后管道立即关闭。
+        if (Engine_open(argv[1], 20)) return 3;
+        if (UciPipe_write("isready\n")) return 4;
+        return 0;
+    }
     if (argc != 2) return 1;
+
     ChessGame game;
     MoveList legal;
     Move choice;

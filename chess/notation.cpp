@@ -1,15 +1,17 @@
 // 走法文本和起始局面采用皮卡鱼的 UCI、FEN 格式。
 #include "chess.hpp"
+
 namespace scara
 {
-//---------引擎和棋谱的格式转换区---------
-// 输入四字符 UCI 走法，输出黑方底线起算的数组行列。
+//---------UCI 走法转换区---------
+// 四个行列索引须落在棋盘上，起终点也要不同。
 static bool onBoard(const Move &m)
 {
     return m.fromRow >= 0 && m.fromRow < Rows && m.toRow >= 0 && m.toRow < Rows &&
            m.fromCol >= 0 && m.fromCol < Columns && m.toCol >= 0 && m.toCol < Columns &&
            (m.fromRow != m.toRow || m.fromCol != m.toCol);
 }
+
 bool Chess_parseUci(std::string_view text, Move &move)
 {
     move = {};
@@ -21,6 +23,7 @@ bool Chess_parseUci(std::string_view text, Move &move)
     move = parsed;
     return true;
 }
+
 // 输入起点终点行列，展开成引擎棋谱的两对列、行字符。
 std::string Chess_toUci(const Move &move)
 {
@@ -31,6 +34,8 @@ std::string Chess_toUci(const Move &move)
     text += char('0' + Rows - 1 - move.toRow);
     return text;
 }
+
+//---------开局局面编码区---------
 // 开局 FEN 只记录起始盘面和行棋方，随后由 UCI moves 交付棋谱。
 std::string Chess_toFen(const Board &board, bool redToMove)
 {
@@ -41,7 +46,12 @@ std::string Chess_toFen(const Board &board, bool redToMove)
         int empty = 0;
         for (char piece : rank)
         {
-            if (piece == '.') { ++empty; continue; }
+            if (piece == '.')
+            {
+                ++empty;
+                continue;
+            }
+
             // 先写棋子前面的空格数，再写棋子。
             if (empty) result += char('0' + empty);
             result += piece;
