@@ -274,9 +274,16 @@ class Bench:
             print(board[offset:offset + 9])
         return True
 
-    def command(self, legal, history, board):
-        print('合法走法 ' + legal, flush=True)
-        return input('手走后回车，或输入 UCI 走法、resign、draw、quit。 ').strip().lower()
+    def wait_human(self):
+        while True:
+            try:
+                command = input('在实盘走子，移开手后回车确认，quit 退出。 ').strip().lower()
+            except EOFError:
+                return False
+            if command in ('', 'ready'):
+                return True
+            if command == 'quit':
+                return False
 
     def preview(self, jpeg):
         target = ROOT / 'output/bench/preview.jpg'

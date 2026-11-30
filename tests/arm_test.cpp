@@ -29,6 +29,12 @@ int main(int argc, char **argv)
             char side = pose.j3Deg < arm.j3StraightDeg ? 'L' : 'R';
             if (side != expected[row][col]) return 5;
         }
+    // 仿真弃子对应行 5、列 9.25，距最外列超过一格。
+    cv::Point2d edge = site.board.cell[5][8].xy;
+    cv::Point2d step = edge - site.board.cell[5][7].xy;
+    cv::Point2d discard = Arm_forward(arm, site.discard);
+    if (cv::norm(discard - edge - 1.25 * step) > 1e-7) return 10;
+
     JointTarget invalid;
     if (Arm_inverse(arm, {600, 0}, invalid)) return 6;
 
@@ -39,5 +45,24 @@ int main(int argc, char **argv)
     if (simMoves[0].kind != 'z' || simMoves[0].pose.zDeg != site.heights.travelDeg) return 8;
     if (simMoves[1].pose.xy.j3Deg != arm.j3StraightDeg || simMoves[1].pose.xy.j2Deg != arm.transferPose.j2Deg ||
         simMoves[2].pose.xy.j2Deg != target.j2Deg || simMoves[2].pose.xy.j3Deg != target.j3Deg) return 9;
+    // 不等长时仍用通用公式。让左右肘都指向基座正 X 轴，再核对比例。
+    ArmModel unequal;
+    unequal.upperMm = 275;
+    unequal.forearmMm = 240;
+    unequal.j3Ratio = -1.0 / 3.0;
+    double bias = std::atan2(240 * std::sin(CV_PI / 3), 275 + 240 * std::cos(CV_PI / 3));
+    double driveBiasDeg = bias * 180.0 / CV_PI / 0.8;
+    JointTarget leftUnequal{-driveBiasDeg, -600};
+    JointTarget rightUnequal{driveBiasDeg, -240};
+    if (!Arm_calibrate(unequal, leftUnequal, rightUnequal) || std::abs(unequal.j2Ratio - 0.8) > 1e-10) return 11;
+    if (cv::norm(Arm_forward(unequal, leftUnequal) - Arm_forward(unequal, rightUnequal)) > 1e-8) return 12;
+
+    // 棋盘前方角略小于 +π，目标方向略大于 -π，逆解需要折回一圈。
+    unequal.forwardRad = CV_PI - 0.02;
+    cv::Point2d acrossPi(-300, -10);
+    JointTarget wrapped;
+    if (!Arm_inverse(unequal, acrossPi, wrapped) ||
+        cv::norm(Arm_forward(unequal, wrapped) - acrossPi) > 1e-7) return 13;
+
     std::cout << "90 points round-trip, upper right elbow selection and two blocking XY segments\n";
 }

@@ -14,23 +14,19 @@ static Board initial, landed, humanBoard;
 static std::string scenario;
 static ChessGame result;
 static std::deque<std::string> replies;
-static int reads=0, queries=0, closes=0;
+static int reads=0, queries=0, opens=0, closes=0, modelOpens=0, modelCloses=0;
 static int updates = 0;
 
 bool Operator_prepare() { return true; }
 bool Operator_confirmOpening(const Board &seen) { return seen == initial; }
-Command Operator_read(const ChessGame &, const MoveList &, Move &)
-{
-    if (scenario == "human") return HandMoved;
-    return Quit;
-}
+bool Operator_waitHuman() { return scenario == "human"; }
 void Operator_show(const ChessGame &game) { result = game; ++updates; }
 void Operator_note(const char *text) { std::cout << text << '\n'; }
-void Camera_open() {}
+bool Camera_open() { ++opens; return true; }
 void Camera_close() { ++closes; }
 cv::Mat Camera_read() { return cv::Mat(ImageHeight,ImageWidth,CV_8UC3,cv::Scalar(0)); }
-bool Yolo_open(std::string) { return true; }
-void Yolo_close() {}
+bool Yolo_open(std::string) { ++modelOpens; return true; }
+void Yolo_close() { ++modelCloses; }
 bool Yolo_run(const cv::Mat &, cv::Point, std::vector<Detection> &pieces)
 {
     // 开局和搬棋前各 3 帧，之后交付独立给定的落点盘面。
@@ -45,6 +41,14 @@ bool Yolo_run(const cv::Mat &, cv::Point, std::vector<Detection> &pieces)
             int label = int(std::string(PieceSymbols).find(piece));
             pieces.push_back({label,0.95,{p.x-3,p.y-3,6,6}});
         }
+    if (scenario == "capture" && reads > 6)
+    {
+        // 模拟被吃棋仍在原图内，位于行 5、列 9.25 的弃子处。
+        cv::Point2d cell = board.cell[5][8].pixel;
+        cv::Point2d step = cell - board.cell[5][7].pixel;
+        cv::Point2d discard = cell + 1.25 * step;
+        pieces.push_back({6, 0.95, {discard.x - 3, discard.y - 3, 6, 6}});
+    }
     return true;
 }
 
@@ -96,8 +100,8 @@ int main(int argc, char **argv)
     simPose.xy = site.observe;
     if (scenario == "drive") simFailWithPiece = true;
     int code = Game_run(argv[1], "test-model");
-    if (!simStopped || simHolding || !closes) return 3;
-    if (scenario == "lose") return code == 0 && result.result == BlackWon && result.history.empty() ? 0 : 5;
+    if (!simStopped || simHolding || opens != 1 || closes != 1 || modelOpens != 1 || modelCloses != 1) return 3;
+    if (scenario == "lose") return code == 0 && result.result == BlackWon && result.moves.empty() ? 0 : 5;
 
     int grips = 0, placements = 0;
     for (size_t i = 0; i < simMoves.size(); ++i)
@@ -116,14 +120,15 @@ int main(int argc, char **argv)
         }
     }
     if (scenario == "landing" || scenario == "drive")
-        return code == 1 && updates == 0 && result.history.empty() && grips == 1 ? 0 : 4;
+        return code == 1 && updates == 0 && result.moves.empty() && grips == 1 ? 0 : 4;
     if (scenario == "quit")
         return code == 0 && updates == 1 && queries == 2 && result.result == Playing &&
-               result.history == "a3a4" && grips == 1 && placements == 1 ? 0 : 10;
+               result.moves.size() == 1 && Chess_isListed(result.moves, {6, 0, 5, 0}) && grips == 1 && placements == 1 ? 0 : 10;
     if (scenario == "human")
-        return code == 0 && result.result == BlackWon && result.history == "a3a4 a6a5" &&
+        return code == 0 && result.result == BlackWon && result.moves.size() == 2 && Chess_isListed({result.moves[0]}, {6, 0, 5, 0}) &&
+               Chess_isListed({result.moves[1]}, {3, 0, 4, 0}) &&
                result.board == humanBoard && grips == 1 && placements == 1 ? 0 : 6;
-    if (code != 0 || result.result != RedWon || result.history != "a3a4" || result.board != landed) return 7;
+    if (code != 0 || result.result != RedWon || result.moves.size() != 1 || !Chess_isListed(result.moves, {6, 0, 5, 0}) || result.board != landed) return 7;
     if (grips != (scenario == "capture" ? 2 : 1) || placements != 1) return 8;
     return 0;
 }

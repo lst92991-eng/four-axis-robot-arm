@@ -4,11 +4,9 @@
 namespace scara
 {
 //---------操作与显示接口区---------
-enum Command { HandMoved, Select, Resign, AgreeDraw, Quit };
-
 bool Operator_prepare();
 bool Operator_confirmOpening(const Board &board);
-Command Operator_read(const ChessGame &game, const MoveList &legal, Move &move);
+bool Operator_waitHuman();
 void Operator_show(const ChessGame &game);
 void Operator_note(const char *message);
 

@@ -5,6 +5,7 @@
 
 namespace mock {
 int reads = 0;
+int queueSize = 0;
 cv::Size mode{640, 480};
 bool allowOpen = true, dropFrame = false, decoderError = false;
 }
@@ -23,7 +24,8 @@ public:
     {
         if (!opened) return false;
         if (property == CAP_PROP_FRAME_WIDTH) mock::mode.width = int(value);
-        else mock::mode.height = int(value);
+        else if (property == CAP_PROP_FRAME_HEIGHT) mock::mode.height = int(value);
+        else if (property == CAP_PROP_BUFFERSIZE) mock::queueSize = int(value);
         return true;
     }
     void release() { opened = false; }
@@ -54,10 +56,11 @@ int main()
     try
     {
         mock::allowOpen = false;
-        Camera_open();
+        check(!Camera_open(), "Failed open was not reported");
         check(Camera_read().empty(), "Failed open returned stale data");
         mock::allowOpen = true;
-        Camera_open();
+        check(Camera_open(), "Source open failed");
+        check(mock::queueSize == 1, "Persistent camera should request one buffer");
         check(mock::reads == 1, "Open read ahead of the caller");
         check(mock::mode == cv::Size(1280, 720), "Open did not set the calibrated capture mode");
         mock::dropFrame = true;

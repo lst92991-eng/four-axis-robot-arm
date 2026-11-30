@@ -39,24 +39,29 @@ void observationTests()
     cv::Point2d center = geometry.cell[4][3].pixel + cv::Point2d(5,-3);
     cv::Point2d fixedTarget = geometry.cell[4][3].xy;
     Detection piece{12,.9,{center.x-12,center.y-12,24,24}};
-    auto result = Geometry_assign(geometry, {piece});
-    check(result.valid && result.cells[4][3]=='C' && result.cells[0][0]=='.', "Single frame assignment failed");
+    Board cells;
+    check(Geometry_assign(geometry, {piece}, cells) && cells[4][3]=='C' && cells[0][0]=='.',
+          "Single frame assignment failed");
     check(geometry.cell[4][3].xy == fixedTarget, "Off-center piece changed the fixed target");
-    result = Geometry_assign(geometry, {piece,piece});
-    check(!result.valid && result.cells[4][3]=='?', "Duplicate detection accepted");
-    result = Geometry_assign(geometry, {piece}, false);
-    check(!result.valid && result.cells[4][3]=='?', "Occlusion exposed a usable observation");
+    check(!Geometry_assign(geometry, {piece,piece}, cells), "Duplicate detection accepted");
+
     piece.bbox.x += 48;
-    check(!Geometry_assign(geometry, {piece}).valid, "Off-grid center accepted");
-    // 盘内偏位仍拒绝，只有配置的同侧盘外棋子不参与核盘。
-    check(!Geometry_assign(geometry, {piece}, true, {1,0}).valid, "Discard filter hid a board error");
-    check(Geometry_boardSide({Columns - 0.5, 4}) == cv::Point{}, "Board edge was accepted as a discard point");
-    auto besideBoard = geometry.cell[4][Columns - 1].pixel + geometry.columnStep.pixel;
+    check(!Geometry_assign(geometry, {piece}, cells), "Off-grid center accepted");
+    cv::Point2d besideBoard = geometry.cell[4][8].pixel + cv::Point2d(125, 0);
     Detection discarded{12, .9, {besideBoard.x - 12, besideBoard.y - 12, 24, 24}};
-    check(Geometry_assign(geometry, {discarded}, true, {1,0}).valid, "Taught discard side blocks board confirmation");
-    check(!Geometry_assign(geometry, {discarded}, true, {-1,0}).valid, "Untaught side was ignored");
-    result = Geometry_assign(geometry, {});
-    check(result.valid && result.cells[4][3]=='.', "Empty board retained stale pieces");
+    check(Geometry_assign(geometry, {discarded}, cells) && cells[4][8]=='.', "Discard blocked confirmation");
+    discarded.bbox.x -= 73;
+    check(!Geometry_assign(geometry, {discarded}, cells), "Near-edge offset was treated as a discard");
+
+    piece.classId = -1;
+    check(!Geometry_assign(geometry, {piece}, cells), "Unknown class accepted");
+    piece.classId = 12;
+    piece.confidence = .49;
+    check(!Geometry_assign(geometry, {piece}, cells), "Low confidence accepted");
+    piece.confidence = .9;
+    piece.bbox.x = 1280;
+    check(!Geometry_assign(geometry, {piece}, cells), "Center outside camera image accepted");
+    check(Geometry_assign(geometry, {}, cells) && cells[4][3]=='.', "Empty board retained stale pieces");
 }
 }
 int main()

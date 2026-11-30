@@ -1,110 +1,104 @@
-// 由实测电机角算出三点毫米，再预算整张格点目标。
+// 由现场读数建立关节换算，再生成全部 90 个格点目标。
 #include "site.hpp"
-#include "vision/capture.hpp"
-#define TOML_EXCEPTIONS 0
-#include <toml++/toml.hpp>
-#include <algorithm>
+#include "config/site_toml.hpp"
 #include <cmath>
-#include <filesystem>
-#include <fstream>
+#include <limits>
 
 namespace scara
 {
-//---------标定数据读取区---------
-using Node = toml::node_view<const toml::node>;
-static bool readNumber(Node node, double &value)
-{
-    auto number = node.value<double>();
-    if (!number || !std::isfinite(*number)) return false;
-    value = *number;
-    return true;
-}
-
-static bool readJoints(Node node, JointTarget &joints)
-{
-    return readNumber(node[0], joints.j2Deg) && readNumber(node[1], joints.j3Deg);
-}
-
-static bool readCorner(Node node, const ArmModel &arm, BoardPoint &point)
-{
-    // 每组三点记录由原图像素和对中时的驱动角组成。
-    JointTarget joints;
-    if (!readNumber(node[0], point.pixel.x) || !readNumber(node[1], point.pixel.y) ||
-        !readNumber(node[2], joints.j2Deg) || !readNumber(node[3], joints.j3Deg)) return false;
-    point.xy = Arm_forward(arm, joints);
-    return true;
-}
-
-//---------安装表与格点生成区---------
+//---------标定与格点生成区---------
 bool Site_load(const std::string &path, SiteConfig &site)
 {
-    std::ifstream input(std::filesystem::u8path(path));
-    auto parsed = toml::parse(input, path);
-    if (!parsed) return false;
-    const auto &table = parsed.table();
-    auto arm = table["arm"], z = table["z"], motion = table["motion"], game = table["game"];
+    // 一次读取原始实测值。配套读表器核对字段、单位与参数范围。
+    RawSite raw;
+    if (!Config_loadToml(path, raw))
+        return false;
 
-    // 读取连杆长度、传动比和同点的两组驱动角。
-    if (!readNumber(arm["upper_mm"], site.arm.upperMm) ||
-        !readNumber(arm["forearm_mm"], site.arm.forearmMm) ||
-        !readNumber(arm["j3_ratio"], site.arm.j3Ratio)) return false;
-    site.arm.j2Ratio = 0;
-    if (arm["j2_ratio"] && !readNumber(arm["j2_ratio"], site.arm.j2Ratio)) return false;
-    JointTarget left, right;
-    if (!readJoints(arm["dual_left_deg"], left) || !readJoints(arm["dual_right_deg"], right) ||
-        !Arm_calibrate(site.arm, left, right)) return false;
+    // 同一棋子由两种肘形对中，先用这两组读数标定关节。
+    ArmModel arm = raw.arm;
+    if (!Arm_calibrate(arm, raw.dualLeft, raw.dualRight))
+        return false;
 
-    // 放子高度缺省沿用贴子高度。横移高度必须高于两者。
-    WorkHeights &heights = site.heights;
-    if (!readNumber(z["touch_deg"], heights.pickupDeg) ||
-        !readNumber(z["travel_deg"], heights.travelDeg)) return false;
-    heights.releaseDeg = heights.pickupDeg;
-    if (z["release_deg"] && !readNumber(z["release_deg"], heights.releaseDeg)) return false;
-    heights.gripMs = z["grip_ms"].value_or(420);
-    if (heights.travelDeg <= heights.pickupDeg || heights.travelDeg <= heights.releaseDeg ||
-        heights.gripMs < 0) return false;
+    // 每个印刷角点由原图像素和吸头对中的基座毫米组成。
+    BoardPoint redLeft;
+    redLeft.pixel = raw.redLeft.pixel;
+    redLeft.xy = Arm_forward(arm, raw.redLeft.joints);
 
-    auto speed = motion["speed_deg_s"];
-    if (!readNumber(speed[0], site.speed.zDegS) || !readNumber(speed[1], site.speed.j2DegS) ||
-        !readNumber(speed[2], site.speed.j3DegS)) return false;
-    if (site.speed.zDegS <= 0 || site.speed.zDegS > 4800 ||
-        site.speed.j2DegS <= 0 || site.speed.j2DegS > 1440 ||
-        site.speed.j3DegS <= 0 || site.speed.j3DegS > 1440) return false;
-    if (!readJoints(motion["observe_deg"], site.observe) ||
-        !readJoints(motion["discard_deg"], site.discard)) return false;
+    BoardPoint redRight;
+    redRight.pixel = raw.redRight.pixel;
+    redRight.xy = Arm_forward(arm, raw.redRight.joints);
 
-    // 裁剪框用原图坐标，思考时间用毫秒。
-    auto crop = table["camera"]["crop_px"];
-    site.crop = {crop[0].value_or(-1), crop[1].value_or(-1)};
-    if (site.crop.x < 0 || site.crop.y < 0 || site.crop.x > ImageWidth - YoloSize ||
-        site.crop.y > ImageHeight - YoloSize) return false;
-    site.humanRed = game["human_red"].value_or(true);
-    site.redToMove = game["red_to_move"].value_or(true);
-    site.skillLevel = std::clamp(game["skill_level"].value_or(20), 0, 20);
-    site.thinkMs = std::clamp(game["think_ms"].value_or(1000), 1, 10000);
-    site.engineDir = game["engine_dir"].value_or("engine/pikafish-2023-03-05");
+    BoardPoint blackLeft;
+    blackLeft.pixel = raw.blackLeft.pixel;
+    blackLeft.xy = Arm_forward(arm, raw.blackLeft.joints);
 
-    BoardPoint redLeft, redRight, blackLeft;
-    if (!readCorner(table["board"]["red_left"], site.arm, redLeft) ||
-        !readCorner(table["board"]["red_right"], site.arm, redRight) ||
-        !readCorner(table["board"]["black_left"], site.arm, blackLeft)) return false;
-    // 三个点共线时，无法从相机像素反查格点的行列。
-    double pixelArea = (redRight.pixel - redLeft.pixel).cross(blackLeft.pixel - redLeft.pixel);
-    if (pixelArea == 0) return false;
-    site.board = Geometry_calibrate(redLeft, redRight, blackLeft);
+    Geometry board = Geometry_calibrate(redLeft, redRight, blackLeft);
 
-    // 棋盘中心给出大臂的正前方，换肘经过这个方向上的伸直位。
-    cv::Point2d center = (blackLeft.xy + redRight.xy) / 2;
-    site.arm.forwardRad = std::atan2(center.y, center.x);
-    site.arm.transferPose = {site.arm.forwardRad * (180.0 / CV_PI) / site.arm.j2Ratio, site.arm.j3StraightDeg};
-    cv::Point2d discardOffset = Arm_forward(site.arm, site.discard) - blackLeft.xy;
-    site.discardSide = Geometry_boardSide(Geometry_gridPoint(discardOffset, site.board.rowStep.xy, site.board.columnStep.xy));
-    if (site.discardSide == cv::Point{}) return false;
+    // 对角线中点给出棋盘正前方。该方向上两臂伸直，作为换肘过渡。
+    cv::Point2d diagonalMm = redRight.xy - blackLeft.xy;
+    cv::Point2d halfDiagonalMm = diagonalMm / 2.0;
+    cv::Point2d centerMm = blackLeft.xy + halfDiagonalMm;
+    arm.forwardRad = std::atan2(centerMm.y, centerMm.x);
+    double forwardDeg = arm.forwardRad * 180.0 / CV_PI;
+    arm.transferPose.j2Deg = forwardDeg / arm.j2Ratio;
+    arm.transferPose.j3Deg = arm.j3StraightDeg;
 
-    // 在开局前把 90 个基座坐标换算成驱动角。
+    // 用基座毫米核对弃子净空。横、竖半格相加，是盘内点到最近交点的距离上界。
+    cv::Point2d rowSpanMm = redLeft.xy - blackLeft.xy;
+    cv::Point2d columnSpanMm = redRight.xy - redLeft.xy;
+    double boardAreaMm2 = columnSpanMm.cross(rowSpanMm);
+    bool finiteArea = std::isfinite(boardAreaMm2);
+    if (!finiteArea || boardAreaMm2 == 0)
+        return false;
+
+    double rowLengthMm = std::hypot(rowSpanMm.x, rowSpanMm.y);
+    double columnLengthMm = std::hypot(columnSpanMm.x, columnSpanMm.y);
+    double rowStepMm = rowLengthMm / (Rows - 1);
+    double columnStepMm = columnLengthMm / (Columns - 1);
+    double discardClearanceMm = (rowStepMm + columnStepMm) / 2.0;
+
+    cv::Point2d discardMm = Arm_forward(arm, raw.discard);
+    bool finiteDiscardX = std::isfinite(discardMm.x);
+    bool finiteDiscardY = std::isfinite(discardMm.y);
+    if (!finiteDiscardX || !finiteDiscardY)
+        return false;
+
+    double nearestDiscardMm = std::numeric_limits<double>::infinity();
+
+    // 在开局前逐格求逆解，任何不可达交点都要重新核对安装数据。
+    SiteConfig targets;
     for (int row = 0; row < Rows; ++row)
+    {
         for (int col = 0; col < Columns; ++col)
-            if (!Arm_inverse(site.arm, site.board.cell[row][col].xy, site.cells[row][col])) return false;
+        {
+            cv::Point2d pointMm = board.cell[row][col].xy;
+            cv::Point2d discardOffsetMm = discardMm - pointMm;
+            double discardDistanceMm = std::hypot(discardOffsetMm.x, discardOffsetMm.y);
+            if (discardDistanceMm < nearestDiscardMm)
+                nearestDiscardMm = discardDistanceMm;
+
+            if (!Arm_inverse(arm, pointMm, targets.cells[row][col]))
+                return false;
+        }
+    }
+
+    // 弃子位须离开整盘交点留出的净空，才能在这里断电。
+    if (nearestDiscardMm <= discardClearanceMm)
+        return false;
+
+    targets.arm = arm;
+    targets.board = board;
+    targets.observe = raw.observe;
+    targets.discard = raw.discard;
+    targets.heights = raw.heights;
+    targets.speed = raw.speed;
+    targets.crop = raw.crop;
+    targets.redToMove = raw.redToMove;
+    targets.humanRed = raw.humanRed;
+    targets.skillLevel = raw.skillLevel;
+    targets.thinkMs = raw.thinkMs;
+    targets.engineDir = raw.engineDir;
+    site = targets;
     return true;
 }
 } // namespace scara

@@ -5,15 +5,18 @@ using namespace scara;
 int main()
 {
     ChessGame game;
-    Board before = Chess_initialBoard(), after = before;
-    Move pawn;
-    if (!Chess_reset(game, before, true, true) || !Chess_parseUci("a3a4", pawn)) return 1;
-    if (Chess_toUci(pawn) != "a3a4" || Chess_toFen(before, true) != game.baseFen) return 2;
-    if (Chess_parseUci("a3j4", pawn) || !Chess_parseUci("a3a4", pawn)) return 3;
+    Board before = Chess_initialBoard();
+    Board after = before;
+    Move pawn{6, 0, 5, 0};
+    if (!Chess_reset(game, before, true, true)) return 1;
+    if (game.startBoard != before || game.board != before || !game.moves.empty()) return 2;
+    Board missingKing = before;
+    missingKing[0][4] = '.';
+    if (Chess_reset(game, missingKing, true, true) || game.startBoard != before) return 3;
 
     Chess_movePiece(after, pawn);
     Move move;
-    if (!Chess_inferMove(before, after, {pawn}, move) || Chess_toUci(move) != "a3a4") return 4;
+    if (!Chess_inferMove(before, after, {pawn}, move) || !Chess_isListed({pawn}, move)) return 4;
     if (Chess_inferMove(before, after, {}, move) || Chess_inferMove(before, after, {pawn,pawn}, move)) return 5;
     if (Chess_inferMove(before, before, {pawn}, move)) return 6;
     after[4][4] = 'p';
@@ -21,9 +24,11 @@ int main()
 
     before[5][0] = 'p';
     after = before;
+    if (!Chess_reset(game, before, true, true)) return 8;
     Chess_movePiece(after, pawn);
     if (!Chess_inferMove(before, after, {pawn}, move)) return 8;
     Chess_commit(game, move);
-    if (game.history != "a3a4" || game.redToMove || game.board[5][0] != 'P') return 9;
-    std::cout << "ordinary and capture inference, illegal/ambiguous board changes and notation\n";
+    if (game.moves.size() != 1 || !Chess_isListed(game.moves, pawn) || game.redToMove ||
+        game.startBoard != before || game.board != after) return 9;
+    std::cout << "ordinary and capture inference, ambiguous board changes and numeric history\n";
 }

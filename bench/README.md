@@ -14,6 +14,6 @@
 | [40](40-game-sim.cmd) | C++ 对局仿真。用 `--all` 跑完整场景。 |
 | [50](50-game.cmd) | 终端对局。 `--plan` 运行离线示例。 |
 
-安装时填写 [TOML 模板](../config/installation.toml) 并存入 `config/site/installation.toml`。命令 20、21、50 也接受 `--site`。盘外弃子位需示教，离线规划缺省使用 [独立夹具](../tests/fixtures/classroom.toml)。实机端键入 `quit` 结束，成功核盘后才记谱。启用实机控制前核对整段换肘路径。
+安装时填写 [TOML 模板](../config/installation.toml) 并存入 `config/site/installation.toml`。命令 20、21、50 也接受 `--site`。盘外弃子位需示教，离线规划缺省使用 [独立夹具](../tests/fixtures/classroom.toml)。轮到玩家时在实盘走子，移开手后回车确认。等待玩家时可键入 `quit` 结束，成功核盘后才记谱。启用实机控制前核对整段换肘路径。
 
 诊断和巡点记录位于 `output/bench/runs/`。Windows 预览图更新在 `output/bench/preview.jpg`。现场可用 `SCARA_CAN_SERIAL`、`SCARA_ADB`、`ANDROID_SERIAL` 选择适配器和板。

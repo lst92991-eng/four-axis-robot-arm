@@ -1,42 +1,70 @@
-// 当前用终端接收操作。扩展板到位后在这里接入按键和屏幕。
+// 终端暂代扩展板的确认键、退出键和屏幕。
 #include "game.hpp"
 #include <iostream>
 
 namespace scara
 {
-//---------开局确认区---------
+//---------确认与退出键区---------
+static bool readConfirm()
+{
+    std::string input;
+    while (std::getline(std::cin, input))
+    {
+        if (input.empty())
+            return true;
+
+        if (input == "quit")
+            return false;
+
+        std::cout << "回车确认，输入 quit 退出。\n" << std::flush;
+    }
+    return false;
+}
+
 bool Operator_prepare()
 {
     std::cout << "确认棋盘区域畅通，回车回观察位，quit 退出。\n" << std::flush;
-    std::string input;
-    return std::getline(std::cin, input) && input.empty();
+    return readConfirm();
 }
 
 bool Operator_confirmOpening(const Board &board)
 {
-    for (const auto &rank : board) std::cout << std::string(rank.begin(), rank.end()) << '\n';
-    std::cout << "核对开局盘面，回车确认。\n" << std::flush;
-    std::string input;
-    return std::getline(std::cin, input) && input.empty();
+    for (const auto &row : board)
+    {
+        std::string pieces(row.begin(), row.end());
+        std::cout << pieces << '\n';
+    }
+    std::cout << "核对开局盘面，回车确认，quit 退出。\n" << std::flush;
+    return readConfirm();
 }
 
-//---------回合操作区---------
-Command Operator_read(const ChessGame &, const MoveList &, Move &move)
+bool Operator_waitHuman()
 {
-    std::cout << "手走后回车，也可输入 UCI 走法、resign、draw 或 quit。\n" << std::flush;
-    std::string text;
-
-    // 终端关闭或输入 quit 时，交给对局循环收尾。
-    if (!std::getline(std::cin, text) || text == "quit") return Quit;
-    if (text.empty()) return HandMoved;
-    if (text == "resign") return Resign;
-    if (text == "draw") return AgreeDraw;
-    Chess_parseUci(text, move);
-    return Select;
+    std::cout << "请在实盘走子，移开手后回车确认，quit 退出。\n" << std::flush;
+    return readConfirm();
 }
 
-//---------结果显示区---------
-void Operator_show(const ChessGame &game) { std::cout << "棋谱 " << game.history << " 局面 " << game.result << '\n'; }
+//---------棋谱与提示显示区---------
+void Operator_show(const ChessGame &game)
+{
+    // 显示的棋谱沿用程序内部的数字行列。
+    std::cout << "棋谱";
+    for (const Move &move : game.moves)
+    {
+        std::cout << " (" << move.fromRow << ',' << move.fromCol << ")→("
+                  << move.toRow << ',' << move.toCol << ')';
+    }
+    std::cout << '\n';
 
-void Operator_note(const char *message) { std::cerr << message << '\n'; }
+    if (game.result == RedWon)
+        std::cout << "红胜\n";
+
+    if (game.result == BlackWon)
+        std::cout << "黑胜\n";
+}
+
+void Operator_note(const char *message)
+{
+    std::cerr << message << '\n';
+}
 } // namespace scara

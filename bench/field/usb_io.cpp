@@ -7,11 +7,14 @@
 #include <opencv2/videoio.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <chrono>
+#include <condition_variable>
 #include <cmath>
 #include <cstring>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
 
 namespace scara
 {
@@ -20,6 +23,12 @@ using Ref = std::unique_ptr<PyObject, ReleasePy>;
 static PyObject *field = nullptr;
 static cv::VideoCapture camera;
 static cv::Mat original;
+static cv::Mat latestFrame;
+static std::mutex cameraMutex;
+static std::condition_variable frameReady;
+static std::thread cameraReader;
+static bool cameraRunning = false;
+static uint64_t cameraSequence = 0;
 struct ReleaseGil
 {
     PyThreadState *state = PyEval_SaveThread();
@@ -84,26 +93,19 @@ bool Operator_confirmOpening(const Board &board)
 void Operator_note(const char *message) { std::cerr << message << '\n'; }
 void Operator_show(const ChessGame &game)
 {
-    require(PyObject_CallMethod(field,"state","ssi",game.history.c_str(),boardText(game.board).c_str(),int(game.result)));
-}
-Command Operator_read(const ChessGame &game, const MoveList &legal, Move &move)
-{
     std::string moves;
-    for (const Move &choice : legal) moves += Chess_toUci(choice) + " ";
-    try
+    for (const Move &move : game.moves)
     {
-        auto reply = require(PyObject_CallMethod(field,"command","sss",moves.c_str(),
-                                  game.history.c_str(),boardText(game.board).c_str()));
-        const char *value = PyUnicode_AsUTF8(reply.get());
-        if (!value) require(nullptr);
-        std::string text(value);
-        if (text.empty() || text == "ready") return HandMoved;
-        if (text == "resign") return Resign;
-        if (text == "draw") return AgreeDraw;
-        if (text != "quit") { Chess_parseUci(text, move); return Select; }
+        if (!moves.empty()) moves += ' ';
+        moves += std::to_string(move.fromRow) + "," + std::to_string(move.fromCol) + "→" +
+                 std::to_string(move.toRow) + "," + std::to_string(move.toCol);
     }
-    catch (const std::exception &error) { Operator_note(error.what()); }
-    return Quit;
+    require(PyObject_CallMethod(field,"state","ssi",moves.c_str(),boardText(game.board).c_str(),int(game.result)));
+}
+
+bool Operator_waitHuman()
+{
+    return accepted(PyObject_CallMethod(field,"wait_human",nullptr));
 }
 
 bool UciPipe_open(const std::string &dir) { return accepted(PyObject_CallMethod(field,"engine_open","s",dir.c_str())); }
@@ -128,24 +130,80 @@ bool UciPipe_readLine(std::string &line)
 }
 void UciPipe_close() { accepted(PyObject_CallMethod(field,"close_engine",nullptr)); }
 
-void Camera_open()
+static void readCameraStream()
+{
+    // RTSP 流持续解码，等人或搬棋期间也不积压在应用读帧处。
+    try
+    {
+        while (true)
+        {
+            cv::Mat frame;
+            if (!camera.read(frame))
+                break;
+
+            std::lock_guard<std::mutex> lock(cameraMutex);
+            if (!cameraRunning)
+                return;
+            latestFrame = frame;
+            ++cameraSequence;
+            frameReady.notify_all();
+        }
+    }
+    catch (const std::exception &error)
+    {
+        Operator_note(error.what());
+    }
+    std::lock_guard<std::mutex> lock(cameraMutex);
+    cameraRunning = false;
+    frameReady.notify_all();
+}
+
+bool Camera_open()
 {
     ReleaseGil release;
-    camera.open(streamUrl, cv::CAP_FFMPEG,
-                {cv::CAP_PROP_OPEN_TIMEOUT_MSEC, 5000, cv::CAP_PROP_READ_TIMEOUT_MSEC, 5000});
+    if (!camera.open(streamUrl, cv::CAP_FFMPEG,
+                     {cv::CAP_PROP_OPEN_TIMEOUT_MSEC, 5000, cv::CAP_PROP_READ_TIMEOUT_MSEC, 5000}))
+        return false;
+
+    cameraRunning = true;
+    cameraSequence = 0;
+    cameraReader = std::thread(readCameraStream);
+    return true;
 }
+
 cv::Mat Camera_read()
 {
     ReleaseGil release;
-    camera.read(original);
+    std::unique_lock<std::mutex> lock(cameraMutex);
+    uint64_t previous = cameraSequence;
+    bool available = frameReady.wait_for(lock, std::chrono::seconds(5), [previous] {
+        return !cameraRunning || cameraSequence != previous;
+    });
+
+    if (!available || !cameraRunning)
+        return {};
+
+    // 预览可绘制自己的副本，后台线程继续交付原图。
+    original = latestFrame.clone();
     return original;
 }
+
 void Camera_close()
 {
     ReleaseGil release;
+    {
+        std::lock_guard<std::mutex> lock(cameraMutex);
+        cameraRunning = false;
+        frameReady.notify_all();
+    }
+    if (cameraReader.joinable())
+        cameraReader.join();
+
     camera.release();
+    latestFrame.release();
     original.release();
 }
+
 bool Yolo_open(std::string path)
 {
     visionReady=accepted(PyObject_CallMethod(field,"open_vision","s",path.c_str()));

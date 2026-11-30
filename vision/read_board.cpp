@@ -1,35 +1,53 @@
-// 连续读相同的有效盘面，再交给对局。
+// 连续三帧归格一致，才把盘面交给对局。
 #include "geometry.hpp"
 #include "capture.hpp"
+
 namespace scara
 {
-bool Vision_readBoard(const Geometry &board, cv::Point cropOrigin, Board &cells, cv::Point discardSide)
+//---------实盘确认区---------
+bool Vision_readBoard(const Geometry &board, cv::Point cropOrigin, Board &cells)
 {
-    // 安装表已校验裁剪起点。下面只核对实际采集的图像。
+    const cv::Size imageSize(ImageWidth, ImageHeight);
+
+    // 相机常开，先读走等待期间可能积在采集缓冲中的一帧。
+    Camera_read();
+
     Board last{};
-    int same = 0;
-    // 连续归格不一致时，最多读六十帧，随后报告核盘失败。
+    int sameFrames = 0;
+    // 棋子偏位或盘面仍在变化时继续取图，最多核对六十帧。
     for (int count = 0; count < 60; ++count)
     {
         cv::Mat source = Camera_read();
-        if (source.size() != cv::Size(ImageWidth, ImageHeight) || source.type() != CV_8UC3)
+        bool calibratedSize = source.size() == imageSize;
+        bool bgrImage = source.type() == CV_8UC3;
+        if (!calibratedSize || !bgrImage)
             return false;
 
         cv::Mat input = Vision_prepare(source, cropOrigin);
         std::vector<Detection> pieces;
-        if (!Yolo_run(input, cropOrigin, pieces)) return false;
+        if (!Yolo_run(input, cropOrigin, pieces))
+            return false;
 
-        BoardObservation frame = Geometry_assign(board, pieces, true, discardSide);
-        if (!frame.valid)
+        // 只有成功归格的盘面才能计入连续帧。
+        Board frame;
+        if (!Geometry_assign(board, pieces, frame))
         {
-            same = 0;
+            sameFrames = 0;
             continue;
         }
-        same = frame.cells == last ? same + 1 : 1;
-        last = frame.cells;
-        if (same == 3) { cells = last; return true; }
+
+        if (frame == last)
+            ++sameFrames;
+        else
+            sameFrames = 1;
+
+        last = frame;
+        if (sameFrames == 3)
+        {
+            cells = frame;
+            return true;
+        }
     }
     return false;
 }
-
 } // namespace scara
