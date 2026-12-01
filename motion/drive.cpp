@@ -1,48 +1,48 @@
-// RV1106 扩展板到位后，在这里接入 SPI-CAN 与电磁铁控制。
+// 保留 RV1106 扩展板驱动接入点，当前占位实现统一报告设备未就绪。
 #include "move.hpp"
 
 namespace scara
 {
 //---------设备连接与反馈区---------
-// 接通总线后，核对驱动节点与机械参考。
+// 接入 SPI-CAN 后应核对驱动节点与机械参考。当前返回 false，禁止以未确认姿态开始动作。
 bool Drive_open()
 {
     return false;
 }
 
-// 读取 J1、J2、J3 的实际驱动角。
+// 接入后由反馈写入 J1、J2、J3 实际驱动角度。当前返回 false，调用方得不到有效姿态。
 bool Drive_readPose(DrivePose &)
 {
     return false;
 }
 
 //---------电机运动区---------
-// 向 J1 下发目标和速度，等停稳回读。
+// J1 使用目标驱动角度和度/秒限速，到位停稳才可继续。当前返回 false。
 bool Drive_moveZ(double, double)
 {
     return false;
 }
 
-// 向 J2、J3 下发本段目标，等两轴到位。
+// J2、J3 使用同一段的目标驱动角和各轴速度。当前返回 false，横移到位尚无实机反馈。
 bool Drive_moveXY(JointTarget, double, double)
 {
     return false;
 }
 
 //---------吸放与停车区---------
-// 控制扩展板 H 桥，按回读报告吸合或关断。
+// 扩展板 H 桥负责吸合或关断，待接入后由输出反馈判定。当前返回 false。
 bool Drive_magnet(bool)
 {
     return false;
 }
 
-// 吸合等待以毫秒计，等待期间维持驱动通信。
+// 等待指定毫秒数以吸稳棋子，同时维持驱动通信。当前返回 false。
 bool Drive_wait(int)
 {
     return false;
 }
 
-// 核对各轴停稳。
+// 停机请求须等驱动反馈确认各轴停稳。当前返回 false，表示停车未获确认。
 bool Drive_stop()
 {
     return false;

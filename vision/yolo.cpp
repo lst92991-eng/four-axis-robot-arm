@@ -6,19 +6,21 @@
 namespace scara
 {
 //---------图像预处理区---------
+// 输入标定分辨率的 BGR 图和原图裁剪起点，返回模型需要的方形 RGB 图。
 cv::Mat Vision_prepare(const cv::Mat &bgr, cv::Point origin)
 {
-    // 按原图坐标裁出棋盘，转换为模型训练时使用的 RGB 顺序。
+    // 以原图像素指定左上角，按固定的 640×640 输入尺寸裁出棋盘。
     cv::Size inputSize(YoloSize, YoloSize);
     cv::Rect crop(origin, inputSize);
     cv::Mat cropped = bgr(crop);
+    // 单独生成 RGB 输入，匹配模型的通道顺序，原图仍可用于预览。
     cv::Mat rgb;
     cv::cvtColor(cropped, rgb, cv::COLOR_BGR2RGB);
     return rgb;
 }
 
 //---------识别绘制区---------
-// 画标签的底色，返回文字布局用的左上角。
+// 输入画面、预定左上角、标签像素高度和底色。绘制后返回实际左上角供文字布局。
 // topLeft --> +----------------------+
 //             |                      |  height
 //             +----------------------+
@@ -45,6 +47,7 @@ static cv::Point drawLabelBox(cv::Mat &image, cv::Point topLeft, int height, con
     return topLeft;
 }
 
+// 按原图检测框在 image 上就地画出棋子所属一方、棋名和置信度。
 void Vision_draw(cv::Mat &image, const std::vector<Detection> &detections)
 {
     // OpenCV 5 内置的中文字体。
@@ -54,6 +57,7 @@ void Vision_draw(cv::Mat &image, const std::vector<Detection> &detections)
         "黑将", "黑士", "黑象", "黑马", "黑车", "黑炮", "黑卒",
         "红帅", "红仕", "红相", "红马", "红车", "红炮", "红兵"
     };
+    // 三个颜色按 OpenCV 的 BGR 通道排列，白色用于提高文字对比度。
     const cv::Scalar white = cv::Scalar::all(255);
     const cv::Scalar blackPieceColor(255, 180, 65);
     const cv::Scalar redPieceColor(65, 85, 245);
@@ -66,13 +70,15 @@ void Vision_draw(cv::Mat &image, const std::vector<Detection> &detections)
         cv::Scalar color = blackPiece ? blackPieceColor : redPieceColor;
         cv::rectangle(image, box, color, 2);
 
-        // 将棋名和两位小数的得分写在同一条标签上。
+        // 顶部预留 24 像素标签高度。靠近上边缘时以调整后的标签位置为准。
         const int labelHeight = 24;
         cv::Point labelTopLeft(box.x, box.y - labelHeight);
         cv::Point labelPos = drawLabelBox(image, labelTopLeft, labelHeight, color);
+        // 棋名和两位小数的置信度共享一条标签，文字从底色内侧开始。
         std::string label = cv::format("%s %.2f", names[piece.classId], piece.confidence);
         const cv::Point textInsetPx(2, 19);
         cv::Point textPositionPx = labelPos + textInsetPx;
+        // 用内置字体按 18 像素绘制中文标签，便于从预览直接读出类别。
         cv::putText(image, label, textPositionPx, white, font, 18);
     }
 }

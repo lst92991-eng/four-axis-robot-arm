@@ -6,6 +6,7 @@
 namespace scara
 {
 //---------安装标定与对局参数区---------
+// 保存开局前准备好的数据，供视觉核盘和机械臂取放共用。
 struct SiteConfig
 {
     // 连杆尺寸、带方向的关节换算和换肘姿态。
@@ -18,7 +19,7 @@ struct SiteConfig
     JointTarget observe;
     // 盘外释放被吃棋子的驱动角，单位度。
     JointTarget discard;
-    // Z 轴的贴子、释放和搬运高度，以驱动角表示。
+    // Z 轴的贴子、释放和搬运高度，以 J1 驱动角度表示。
     WorkHeights heights;
     // 每个运动轴的最大驱动速度，单位度/秒。
     SpeedLimits speed;
@@ -37,5 +38,6 @@ struct SiteConfig
 };
 
 //---------安装表读取接口区---------
+// 从 path 读实测表并校准关节与棋盘。标定、弃子净空和 90 格逆解通过后写入 site 并返回 true，失败返回 false。
 bool Site_load(const std::string &path, SiteConfig &site);
 } // namespace scara
