@@ -1,10 +1,10 @@
-// 约定双肘标定、连杆运动学与驱动角的换算接口。
+// 封装两连杆机械臂的双肘标定、正逆运动学与换肘过渡姿态。
 #pragma once
 #include <opencv2/core.hpp>
 
 namespace scara
 {
-//---------关节角与连杆区---------
+//---------关节目标区---------
 // 保存一对横移轴驱动角，安装示教、反馈与动作目标共用。
 struct JointTarget
 {
@@ -14,32 +14,44 @@ struct JointTarget
     double j3Deg = 0;
 };
 
-// 保存两连杆尺寸、关节映射和选肘依据，供标定、正逆解与横移使用。
-struct ArmModel
+//---------连杆运动学类---------
+class ArmModel
 {
-    // 大臂连杆长度，单位毫米。
-    double upperMm = 0;
-    // 小臂连杆长度，单位毫米。
-    double forearmMm = 0;
-    // J2 大臂机械角与驱动角的比值，无量纲。符号表示转向。
-    double j2Ratio = 0;
-    // J3 肘部机械角与驱动角的比值，无量纲。符号表示转向。
-    double j3Ratio = 0;
-    // 两臂伸直时的 J3 驱动读数，单位度。
-    double j3StraightDeg = 0;
-    // 优先采用的肘形符号，+1 或 -1。
-    int preferredSign = 1;
-    // 从基座指向棋盘中心的角度，单位弧度。
-    double forwardRad = 0;
-    // 经过棋盘正前方的伸直换肘姿态，以 J2、J3 驱动角度保存。
-    JointTarget transferPose;
-};
+public:
+    // 设置大臂/小臂长度（毫米）及关节传动比，j2Ratio 为 0 时由双肘标定反算。
+    void configure(double upperMm, double forearmMm, double j3Ratio, double j2Ratio = 0);
+    // 用同一交点的左右肘驱动角标定伸直参考、J2 比值和优先肘形，成立返回 true。
+    bool calibrate(JointTarget dualLeft, JointTarget dualRight);
+    // 以弧度设置从基座指向棋盘正前方的方向，并同步计算伸直换肘姿态。
+    void setForwardDirection(double forwardRad);
+    // 根据棋盘中心在基座平面上的毫米坐标设置正前方与换肘姿态。
+    void setBoardCenter(cv::Point2d centerMm);
 
-//---------标定与正逆解接口区---------
-// 用同一交点的左右肘驱动角更新 arm 的伸直参考、J2 比值和优先肘形。标定成立返回 true，读数或比例无效返回 false。
-bool Arm_calibrate(ArmModel &arm, JointTarget dualLeft, JointTarget dualRight);
-// 输入已标定的 arm 和两轴驱动角度，返回吸头在基座平面上的 X、Y 毫米坐标。
-cv::Point2d Arm_forward(const ArmModel &arm, JointTarget joints);
-// 输入基座 X、Y 毫米坐标和棋盘方向。能在正前方半平面选解时写入 joints 并返回 true，方向无效或目标不可达时返回 false。
-bool Arm_inverse(const ArmModel &arm, cv::Point2d xy, JointTarget &joints);
+    // 输入 J2、J3 驱动角度，正解得到吸头在基座平面上的 X、Y 毫米坐标。
+    cv::Point2d forward(JointTarget joints) const;
+    // 输入基座 X、Y 毫米坐标，在正前方半平面选出可达的 J2、J3 驱动角度。
+    bool inverse(cv::Point2d xy, JointTarget &joints) const;
+
+    double j2Ratio() const { return j2Ratio_; }
+    double j3StraightDeg() const { return j3StraightDeg_; }
+    JointTarget transferPose() const { return transferPose_; }
+
+private:
+    // 大臂连杆长度，单位毫米。
+    double upperMm_ = 0;
+    // 小臂连杆长度，单位毫米。
+    double forearmMm_ = 0;
+    // J2 大臂机械角与驱动角的比值，符号表示转向。
+    double j2Ratio_ = 0;
+    // J3 肘部机械角与驱动角的比值，符号表示转向。
+    double j3Ratio_ = 0;
+    // 两臂伸直时的 J3 驱动读数，单位度。
+    double j3StraightDeg_ = 0;
+    // 优先采用的肘形符号，+1 或 -1。
+    int preferredSign_ = 1;
+    // 从基座指向棋盘中心的角度，单位弧度。
+    double forwardRad_ = 0;
+    // 经过棋盘正前方的伸直换肘姿态，以 J2、J3 驱动角度保存。
+    JointTarget transferPose_;
+};
 } // namespace scara

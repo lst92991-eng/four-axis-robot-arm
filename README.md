@@ -1,6 +1,6 @@
 # SCARA 中国象棋机器人
 
-用 RV1106 板载相机识别中国象棋，Pikafish 返回合法走法和应手，机械臂搬动棋子并核对结果。课堂代码使用 C++17、OpenCV 5.0.0 和 RKNN。行 0 在黑方底线，行 9 在红方底线。列 0～8 从红方视角由左往右。
+用 RV1106 板载相机识别中国象棋，Pikafish 返回合法走法和应手，机械臂搬动棋子并核对结果。课堂代码使用 C++17、OpenCV 5.0.0 和 RKNN，底层模块（`Camera`、`YoloDetector`、`BoardGeometry`、`ChessGame`、`ChessEngine`、`ArmModel`、`Drive`、`ArmMotion`、`SiteConfig`、`Operator`）采用轻量级面向对象封装，顶层对局与核盘控制流（`Game_run`、`Vision_readBoard`）保持面向过程顺序编排。行 0 在黑方底线，行 9 在红方底线。列 0～8 从红方视角由左往右。
 
 ## 目录划分
 

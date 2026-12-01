@@ -1,4 +1,4 @@
-// RV1106 对局程序入口。
+// RV1106 对局程序入口，面向过程接收参数并进入对局主循环。
 #include "game.hpp"
 
 //---------板端程序入口区---------
@@ -8,7 +8,8 @@ int main(int argc, char **argv)
     // 两个路径都是开局前的外部输入，参数不匹配时显示用法。
     if (argc != 3)
     {
-        scara::Operator_note("用法  scara_game 安装表 RKNN模型");
+        scara::Operator console;
+        console.note("用法  scara_game 安装表 RKNN模型");
         return 2;
     }
 

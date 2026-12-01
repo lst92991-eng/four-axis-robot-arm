@@ -4,7 +4,7 @@
 namespace scara
 {
 //---------绑定 RKNN 内存区---------
-// 成功返回相邻两行的字节数；0 表示这块内存无法使用，已申请部分统一由 Yolo_close 回收。
+// 成功返回相邻两行的字节数；0 表示这块内存无法使用，已申请部分统一由 YoloDetector::close() 回收。
 static size_t bindMemory(rknn_context context, rknn_tensor_mem *&buffer, rknn_tensor_attr &attr, unsigned side, unsigned channels)
 {
     const uint32_t shape[] = {1, side, side, channels};
@@ -30,9 +30,9 @@ bool bindModelBuffers(rknn_context context, RknnBuffers &buffers)
     rknn_tensor_attr input{};
     if (rknn_query(context, RKNN_QUERY_NATIVE_INPUT_ATTR, &input, sizeof(input)) != 0) return false;
     input.type = RKNN_TENSOR_UINT8;
-    size_t inputRowBytes = bindMemory(context, buffers.memory[0], input, YoloSize, 3);
+    size_t inputRowBytes = bindMemory(context, buffers.memory[0], input, YoloDetector::InputSize, 3);
     if (inputRowBytes == 0) return false;
-    buffers.input = cv::Mat(YoloSize, YoloSize, CV_8UC3, buffers.memory[0]->virt_addr, inputRowBytes);
+    buffers.input = cv::Mat(YoloDetector::InputSize, YoloDetector::InputSize, CV_8UC3, buffers.memory[0]->virt_addr, inputRowBytes);
 
     // 每路输出单独查询。后处理使用这一路的实际行距、零点和量化比例。
     for (unsigned i = 0; i < YoloHeads; ++i)

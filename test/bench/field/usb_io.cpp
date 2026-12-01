@@ -1,4 +1,4 @@
-// Windows 台架保留设备接口，课堂代码直接使用成段动作。
+// Windows 台架通过设备实体类方法桥接 USB-CAN、RTSP 视频流和 Python 回调。
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 #include "app/game.hpp"
@@ -21,13 +21,14 @@ namespace scara
 struct ReleasePy { void operator()(PyObject *p) const { Py_XDECREF(p); } };
 using Ref = std::unique_ptr<PyObject, ReleasePy>;
 static PyObject *field = nullptr;
-static cv::VideoCapture camera;
+static cv::VideoCapture streamCapture;
 static cv::Mat original;
 static cv::Mat latestFrame;
 static std::mutex cameraMutex;
 static std::condition_variable frameReady;
 static std::thread cameraReader;
 static bool cameraRunning = false;
+static bool cameraOpen = false;
 static uint64_t cameraSequence = 0;
 struct ReleaseGil
 {
@@ -57,26 +58,26 @@ static bool accepted(PyObject *value)
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return false; }
 }
 
-bool Drive_open() { return accepted(PyObject_CallMethod(field,"drive_open",nullptr)); }
-bool Drive_readPose(DrivePose &pose)
+bool Drive::open() { return accepted(PyObject_CallMethod(field, "drive_open", nullptr)); }
+bool Drive::readPose(DrivePose &pose)
 {
     try
     {
-        auto result = require(PyObject_CallMethod(field,"drive_pose",nullptr));
-        if (!PyArg_ParseTuple(result.get(),"ddd",&pose.zDeg,&pose.xy.j2Deg,&pose.xy.j3Deg))
+        auto result = require(PyObject_CallMethod(field, "drive_pose", nullptr));
+        if (!PyArg_ParseTuple(result.get(), "ddd", &pose.zDeg, &pose.xy.j2Deg, &pose.xy.j3Deg))
             require(nullptr);
         return true;
     }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return false; }
 }
-bool Drive_moveZ(double target,double speed) { return accepted(PyObject_CallMethod(field,"move_z","dd",target,speed)); }
-bool Drive_moveXY(JointTarget target,double a,double b)
+bool Drive::moveZ(double target, double speed) { return accepted(PyObject_CallMethod(field, "move_z", "dd", target, speed)); }
+bool Drive::moveXY(JointTarget target, double a, double b)
 {
-    return accepted(PyObject_CallMethod(field,"move_xy","dddd",target.j2Deg,target.j3Deg,a,b));
+    return accepted(PyObject_CallMethod(field, "move_xy", "dddd", target.j2Deg, target.j3Deg, a, b));
 }
-bool Drive_magnet(bool on) { return accepted(PyObject_CallMethod(field,"magnet","i",int(on))); }
-bool Drive_wait(int ms) { return accepted(PyObject_CallMethod(field,"hold_wait","i",ms)); }
-bool Drive_stop() { return accepted(PyObject_CallMethod(field,"stop",nullptr)); }
+bool Drive::setMagnet(bool on) { return accepted(PyObject_CallMethod(field, "magnet", "i", int(on))); }
+bool Drive::wait(int ms) { return accepted(PyObject_CallMethod(field, "hold_wait", "i", ms)); }
+bool Drive::stop() { return accepted(PyObject_CallMethod(field, "stop", nullptr)); }
 
 static std::string boardText(const Board &board)
 {
@@ -85,34 +86,34 @@ static std::string boardText(const Board &board)
     return text;
 }
 
-bool Operator_prepare() { return accepted(PyObject_CallMethod(field,"prepare",nullptr)); }
-bool Operator_confirmOpening(const Board &board)
+bool Operator::prepare() { return accepted(PyObject_CallMethod(field, "prepare", nullptr)); }
+bool Operator::confirmOpening(const Board &board)
 {
-    return accepted(PyObject_CallMethod(field,"confirm_opening","s",boardText(board).c_str()));
+    return accepted(PyObject_CallMethod(field, "confirm_opening", "s", boardText(board).c_str()));
 }
-void Operator_note(const char *message) { std::cerr << message << '\n'; }
-void Operator_show(const ChessGame &game)
+void Operator::note(const char *message) { std::cerr << message << '\n'; }
+void Operator::show(const ChessGame &game)
 {
     std::string moves;
-    for (const Move &move : game.moves)
+    for (const Move &move : game.moves())
     {
         if (!moves.empty()) moves += ' ';
         moves += std::to_string(move.fromRow) + "," + std::to_string(move.fromCol) + "→" +
                  std::to_string(move.toRow) + "," + std::to_string(move.toCol);
     }
-    require(PyObject_CallMethod(field,"state","ssi",moves.c_str(),boardText(game.board).c_str(),int(game.result)));
+    require(PyObject_CallMethod(field, "state", "ssi", moves.c_str(), boardText(game.board()).c_str(), int(game.result())));
 }
 
-bool Operator_waitHuman()
+bool Operator::waitHuman()
 {
-    return accepted(PyObject_CallMethod(field,"wait_human",nullptr));
+    return accepted(PyObject_CallMethod(field, "wait_human", nullptr));
 }
 
-bool UciPipe_open(const std::string &dir) { return accepted(PyObject_CallMethod(field,"engine_open","s",dir.c_str())); }
+bool UciPipe_open(const std::string &dir) { return accepted(PyObject_CallMethod(field, "engine_open", "s", dir.c_str())); }
 bool UciPipe_write(const std::string &text, int timeoutMs)
 {
-    deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(timeoutMs);
-    return accepted(PyObject_CallMethod(field,"engine_write","s",text.c_str()));
+    deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    return accepted(PyObject_CallMethod(field, "engine_write", "s", text.c_str()));
 }
 bool UciPipe_readLine(std::string &line)
 {
@@ -120,15 +121,15 @@ bool UciPipe_readLine(std::string &line)
     if (left <= 0) return false;
     try
     {
-        auto reply=require(PyObject_CallMethod(field,"engine_line","d",left));
-        const char *text=PyUnicode_AsUTF8(reply.get());
+        auto reply = require(PyObject_CallMethod(field, "engine_line", "d", left));
+        const char *text = PyUnicode_AsUTF8(reply.get());
         if (!text) require(nullptr);
-        line=text;
+        line = text;
         return true;
     }
-    catch (const std::exception &error) { Operator_note(error.what()); return false; }
+    catch (const std::exception &error) { Operator().note(error.what()); return false; }
 }
-void UciPipe_close() { accepted(PyObject_CallMethod(field,"close_engine",nullptr)); }
+void UciPipe_close() { accepted(PyObject_CallMethod(field, "close_engine", nullptr)); }
 
 static void readCameraStream()
 {
@@ -138,7 +139,7 @@ static void readCameraStream()
         while (true)
         {
             cv::Mat frame;
-            if (!camera.read(frame))
+            if (!streamCapture.read(frame))
                 break;
 
             std::lock_guard<std::mutex> lock(cameraMutex);
@@ -151,27 +152,31 @@ static void readCameraStream()
     }
     catch (const std::exception &error)
     {
-        Operator_note(error.what());
+        Operator().note(error.what());
     }
     std::lock_guard<std::mutex> lock(cameraMutex);
     cameraRunning = false;
     frameReady.notify_all();
 }
 
-bool Camera_open()
+Camera::~Camera() { close(); }
+
+bool Camera::open()
 {
+    close();
     ReleaseGil release;
-    if (!camera.open(streamUrl, cv::CAP_FFMPEG,
-                     {cv::CAP_PROP_OPEN_TIMEOUT_MSEC, 5000, cv::CAP_PROP_READ_TIMEOUT_MSEC, 5000}))
+    if (!streamCapture.open(streamUrl, cv::CAP_FFMPEG,
+                            {cv::CAP_PROP_OPEN_TIMEOUT_MSEC, 5000, cv::CAP_PROP_READ_TIMEOUT_MSEC, 5000}))
         return false;
 
+    cameraOpen = true;
     cameraRunning = true;
     cameraSequence = 0;
     cameraReader = std::thread(readCameraStream);
     return true;
 }
 
-cv::Mat Camera_read()
+cv::Mat Camera::read()
 {
     ReleaseGil release;
     std::unique_lock<std::mutex> lock(cameraMutex);
@@ -188,8 +193,11 @@ cv::Mat Camera_read()
     return original;
 }
 
-void Camera_close()
+void Camera::close()
 {
+    if (!cameraOpen)
+        return;
+    cameraOpen = false;
     ReleaseGil release;
     {
         std::lock_guard<std::mutex> lock(cameraMutex);
@@ -199,14 +207,16 @@ void Camera_close()
     if (cameraReader.joinable())
         cameraReader.join();
 
-    camera.release();
+    streamCapture.release();
     latestFrame.release();
     original.release();
 }
 
-bool Yolo_open(std::string path)
+YoloDetector::~YoloDetector() { close(); }
+
+bool YoloDetector::open(std::string path)
 {
-    visionReady=accepted(PyObject_CallMethod(field,"open_vision","s",path.c_str()));
+    visionReady = accepted(PyObject_CallMethod(field, "open_vision", "s", path.c_str()));
     return visionReady;
 }
 
@@ -254,45 +264,47 @@ static void inferPieces(const cv::Mat &input, const std::string &frameId, cv::Po
     pieces = Vision_decode(heads, crop);
 }
 
-bool Yolo_run(const cv::Mat &rgb, cv::Point crop, std::vector<Detection> &pieces)
+bool YoloDetector::run(const cv::Mat &rgb, cv::Point crop, std::vector<Detection> &pieces)
 {
     try
     {
         inferPieces(rgb, std::to_string(++frameNumber), crop, pieces);
-        Vision_draw(original, pieces);
+        YoloDetector::draw(original, pieces);
         std::vector<unsigned char> jpeg;
         {
             ReleaseGil release;
             if (!cv::imencode(".jpg", original, jpeg)) return false;
         }
-        require(PyObject_CallMethod(field,"preview","y#",jpeg.data(),Py_ssize_t(jpeg.size())));
+        require(PyObject_CallMethod(field, "preview", "y#", jpeg.data(), Py_ssize_t(jpeg.size())));
         return true;
     }
-    catch (const std::exception &error) { Operator_note(error.what()); return false; }
+    catch (const std::exception &error) { Operator().note(error.what()); return false; }
 }
 
-void Yolo_close()
+void YoloDetector::close()
 {
-    if (visionReady) accepted(PyObject_CallMethod(field,"close_vision",nullptr));
-    visionReady=false;
+    if (visionReady) accepted(PyObject_CallMethod(field, "close_vision", nullptr));
+    visionReady = false;
 }
 } // namespace scara
 
 extern "C" __declspec(dllexport)
-int run_usb_game(PyObject *callbacks,const char *installation,const char *model,const char *camera)
+int run_usb_game(PyObject *callbacks, const char *installation, const char *model, const char *camera)
 {
     using namespace scara;
-    field=callbacks;
-    streamUrl=camera;
-    frameNumber=0;
+    field = callbacks;
+    streamUrl = camera;
+    frameNumber = 0;
     int code = 1;
     try { code = Game_run(installation, model); }
     catch (const std::exception &error)
     {
-        Operator_note(error.what());
-        Game_close();
+        Operator().note(error.what());
+        Drive drive;
+        drive.stop();
+        drive.setMagnet(false);
     }
-    if (!accepted(PyObject_CallMethod(field,"close",nullptr))) code=1;
-    field=nullptr;
+    if (!accepted(PyObject_CallMethod(field, "close", nullptr))) code = 1;
+    field = nullptr;
     return code;
 }

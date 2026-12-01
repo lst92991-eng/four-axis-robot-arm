@@ -7,13 +7,14 @@
 static int points(const std::string &path)
 {
     scara::SiteConfig site;
-    if (!scara::Site_load(path, site))
+    if (!site.load(path))
     {
         std::cerr << "请核对安装表的双肘、三点和盘外弃子位\n";
         return 1;
     }
-    std::cout << std::setprecision(12) << "{\"straight_deg\":" << site.arm.j3StraightDeg
-              << ",\"transfer_deg\":[" << site.arm.transferPose.j2Deg << "," << site.arm.transferPose.j3Deg
+    auto transfer = site.arm.transferPose();
+    std::cout << std::setprecision(12) << "{\"straight_deg\":" << site.arm.j3StraightDeg()
+              << ",\"transfer_deg\":[" << transfer.j2Deg << "," << transfer.j3Deg
               << "],\"points\":[";
     for (int row = 0; row < scara::Rows; ++row)
         for (int col = 0; col < scara::Columns; ++col)

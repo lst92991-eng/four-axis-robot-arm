@@ -1,18 +1,21 @@
-// 一次安装标定生成对局使用的格点与驱动目标。
+// 封装现场安装标定配置类，一次加载生成整局共用的格点与驱动目标。
 #pragma once
 #include "motion/move.hpp"
 #include "vision/geometry.hpp"
 
 namespace scara
 {
-//---------安装标定与对局参数区---------
-// 保存开局前准备好的数据，供视觉核盘和机械臂取放共用。
-struct SiteConfig
+//---------安装标定与对局参数类---------
+class SiteConfig
 {
+public:
+    // 从 path 读取实测 TOML 并完成双肘标定、弃子净空核对与 90 格逆解，成功返回 true。
+    bool load(const std::string &path);
+
     // 连杆尺寸、带方向的关节换算和换肘姿态。
     ArmModel arm;
     // 固定棋盘的像素坐标与基座毫米坐标。
-    Geometry board;
+    BoardGeometry board;
     // 各交点的 J2、J3 目标驱动角，单位度。
     JointTarget cells[Rows][Columns]{};
     // 相机核盘时机械臂停留的驱动角，单位度。
@@ -36,8 +39,4 @@ struct SiteConfig
     // Pikafish 程序和权重所在目录。
     std::string engineDir;
 };
-
-//---------安装表读取接口区---------
-// 从 path 读实测表并校准关节与棋盘。标定、弃子净空和 90 格逆解通过后写入 site 并返回 true，失败返回 false。
-bool Site_load(const std::string &path, SiteConfig &site);
 } // namespace scara

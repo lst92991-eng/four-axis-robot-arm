@@ -67,15 +67,15 @@ std::string toFen(const Board &board, bool redToMove)
 std::string position(const ChessGame &game)
 {
     // 走奇数手后轮到另一方，从当前行棋方和棋谱长度可还原开局方。
-    bool startRed = game.redToMove;
-    if (game.moves.size() % 2 != 0)
+    bool startRed = game.redToMove();
+    if (game.moves().size() % 2 != 0)
         startRed = !startRed;
 
-    std::string line = "position fen " + toFen(game.startBoard, startRed);
-    if (!game.moves.empty())
+    std::string line = "position fen " + toFen(game.startBoard(), startRed);
+    if (!game.moves().empty())
     {
         line += " moves";
-        for (const Move &move : game.moves)
+        for (const Move &move : game.moves())
         {
             line += ' ';
             line += toUci(move);
@@ -136,10 +136,17 @@ bool readLegalMoves(MoveList &moves)
 }
 } // namespace
 
-bool Engine_legalMoves(const std::string &engineDir, const ChessGame &game, MoveList &legal)
+void ChessEngine::configure(std::string engineDir, int skillLevel, int thinkMs)
+{
+    engineDir_ = std::move(engineDir);
+    skillLevel_ = skillLevel;
+    thinkMs_ = thinkMs;
+}
+
+bool ChessEngine::legalMoves(const ChessGame &game, MoveList &legal) const
 {
     legal.clear();
-    if (!UciPipe_open(engineDir))
+    if (!UciPipe_open(engineDir_))
         return false;
     ClosePipe pipe;
 
@@ -157,17 +164,17 @@ bool Engine_legalMoves(const std::string &engineDir, const ChessGame &game, Move
     return true;
 }
 
-bool Engine_bestMove(const std::string &engineDir, const ChessGame &game, int skillLevel, int thinkMs, Move &best)
+bool ChessEngine::bestMove(const ChessGame &game, Move &best) const
 {
     best = {};
-    if (!UciPipe_open(engineDir))
+    if (!UciPipe_open(engineDir_))
         return false;
     ClosePipe pipe;
 
-    if (!greetEngine(skillLevel))
+    if (!greetEngine(skillLevel_))
         return false;
-    std::string command = position(game) + "go movetime " + std::to_string(thinkMs) + "\n";
-    if (!UciPipe_write(command, thinkMs + 2000))
+    std::string command = position(game) + "go movetime " + std::to_string(thinkMs_) + "\n";
+    if (!UciPipe_write(command, thinkMs_ + 2000))
         return false;
 
     std::string line;

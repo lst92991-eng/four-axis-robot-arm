@@ -11,7 +11,7 @@ constexpr int YoloAnchors = 3;
 // 模型分别输出 80、40、20 三种网格尺度。
 constexpr int YoloHeads = 3;
 //每个候选框保存4个位置数、1个目标分数和14个类别分数
-constexpr int YoloBoxValues = 5 + YoloClasses;
+constexpr int YoloBoxValues = 5 + YoloDetector::ClassCount;
 //一个网格点连续保存3个候选框，共57个通道值
 constexpr int YoloChannels = YoloAnchors * YoloBoxValues;
 //三路输出的网格边长，对应输入图中的8、16、32像素步长

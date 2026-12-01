@@ -29,8 +29,8 @@ int main(int argc, char **argv)
       if (source.empty()) throw std::runtime_error("Cannot decode replay image");
       auto roi = item["roi"];
       cv::Rect region = {int(roi[0]),int(roi[1]),int(roi[2]),int(roi[3])};
-      bool direct = region.size() == cv::Size(scara::YoloSize, scara::YoloSize);
-      cv::Mat input = direct ? scara::Vision_prepare(source, region.tl()) : LegacyLetterbox(region).input(source);
+      bool direct = region.size() == cv::Size(scara::YoloDetector::InputSize, scara::YoloDetector::InputSize);
+      cv::Mat input = direct ? scara::YoloDetector::prepare(source, region.tl()) : LegacyLetterbox(region).input(source);
       scara::writeBytes(prefix+".rgb", {reinterpret_cast<const char *>(input.data), input.total()*input.elemSize()});
       std::vector<scara::Detection> detections;
       double decodeMs = 0;
@@ -85,7 +85,7 @@ int main(int argc, char **argv)
                << d.bbox.x << d.bbox.y << d.bbox.x+d.bbox.width << d.bbox.y+d.bbox.height << "]" << "}";
       result << "]";
       scara::writeBytes(prefix+".json", result.releaseAndGetString());
-      scara::Vision_draw(source, detections);
+      scara::YoloDetector::draw(source, detections);
       std::vector<uint8_t> png;
       cv::imencode(".png", source, png);
       scara::writeBytes(prefix+".png", {png.begin(),png.end()});

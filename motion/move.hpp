@@ -1,4 +1,4 @@
-// 约定取放工作高度、驱动反馈和一手棋的运动接口。
+// 封装底层驱动设备类与成段取放搬棋控制器类。
 #pragma once
 #include "arm.hpp"
 
@@ -29,7 +29,6 @@ struct SpeedLimits
     double j3DegS = 216;
 };
 
-//---------驱动硬件接口区---------
 // 保存驱动反馈的三轴姿态，用于抬升、同步横移和换肘计算。
 struct DrivePose
 {
@@ -39,25 +38,48 @@ struct DrivePose
     JointTarget xy;
 };
 
-// 接入驱动并检查节点与机械参考。驱动就绪返回 true，连接或参考检查失败返回 false。
-bool Drive_open();
-// 读取三轴驱动角度。取得有效反馈时写入 pose 并返回 true，无法确认时返回 false。
-bool Drive_readPose(DrivePose &pose);
-// 以目标驱动角度和限速下发 J1 成段升降，速度单位度/秒。反馈到位且停稳返回 true，动作失败返回 false。
-bool Drive_moveZ(double target, double speed);
-// 下发 J2、J3 的目标驱动角与各轴速度（度/秒）。两轴到位且停稳返回 true，命令或反馈失败返回 false。
-bool Drive_moveXY(JointTarget target, double j2Speed, double j3Speed);
-// 按 on 请求吸合或关断电磁铁。后端确认输出返回 true，未确认返回 false。
-bool Drive_magnet(bool on);
-// 保持设备通信并等待指定毫秒数，让磁铁吸稳。等待完整结束返回 true，设备异常中断返回 false。
-bool Drive_wait(int milliseconds);
-// 请求停止驱动。反馈确认停稳返回 true，停车或回读失败返回 false。
-bool Drive_stop();
+//---------驱动硬件类---------
+class Drive
+{
+public:
+    // 接入驱动并检查节点与机械参考，就绪返回 true。
+    bool open();
+    // 读取三轴驱动角度，取得有效反馈时写入 pose 并返回 true。
+    bool readPose(DrivePose &pose);
+    // 以目标驱动角度和限速（度/秒）下发 J1 成段升降，到位且停稳返回 true。
+    bool moveZ(double targetDeg, double speedDegS);
+    // 下发 J2、J3 目标驱动角与各轴速度（度/秒），两轴到位且停稳返回 true。
+    bool moveXY(JointTarget target, double j2SpeedDegS, double j3SpeedDegS);
+    // 按 on 请求吸合或关断电磁铁，后端确认输出返回 true。
+    bool setMagnet(bool on);
+    // 保持设备通信并等待指定毫秒数让磁铁吸稳，完整结束返回 true。
+    bool wait(int milliseconds);
+    // 请求停止驱动，反馈确认各轴停稳返回 true。
+    bool stop();
+};
 
-//---------搬棋接口区---------
-// 按 arm、z 和速度上限先抬到搬运层，再横移至 target。各段均到位并停稳返回 true，任一步失败返回 false。
-bool Motion_moveXY(const ArmModel &arm, const WorkHeights &z, const SpeedLimits &limits, JointTarget target);
-// 输入各位置的驱动角及吃子标志，按弃子、取放和回观察位的次序执行。全部动作完成返回 true，任一步失败返回 false。
-bool Motion_playTurn(const ArmModel &arm, const WorkHeights &z, const SpeedLimits &limits,
-                     JointTarget source, JointTarget target, JointTarget discard, JointTarget observe, bool capture);
+//---------成段搬棋动作类---------
+class ArmMotion
+{
+public:
+    ArmMotion(Drive &drive, const ArmModel &arm, const WorkHeights &heights, const SpeedLimits &limits);
+
+    // 先抬到搬运全高，再横移（必要时经伸直过渡姿态换肘）至 target。
+    bool moveXY(JointTarget target);
+    // 沿搬运层前往起点下探吸取一枚棋子，吸稳后抬回搬运层。
+    bool pick(JointTarget source);
+    // 沿搬运层把已吸棋子送到落点释放，关磁后抬回搬运层。
+    bool place(JointTarget target);
+    // 按弃子（若吃子）、取放本方棋子、回观察位的顺序完成整手动作。
+    bool playTurn(JointTarget source, JointTarget target,
+                  JointTarget discard, JointTarget observe, bool capture);
+
+private:
+    bool moveSegment(JointTarget current, JointTarget target);
+
+    Drive &drive_;
+    ArmModel arm_;
+    WorkHeights heights_;
+    SpeedLimits limits_;
+};
 } // namespace scara

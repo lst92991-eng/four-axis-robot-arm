@@ -32,8 +32,8 @@ static bool readCorner(Node node, RawCorner &corner)
         !readNumber(node[2], corner.joints.j2Deg) || !readNumber(node[3], corner.joints.j3Deg))
         return false;
 
-    return corner.pixel.x >= 0 && corner.pixel.x < ImageWidth &&
-           corner.pixel.y >= 0 && corner.pixel.y < ImageHeight;
+    return corner.pixel.x >= 0 && corner.pixel.x < Camera::Width &&
+           corner.pixel.y >= 0 && corner.pixel.y < Camera::Height;
 }
 
 bool Config_loadToml(const std::string &path, RawSite &raw)
@@ -48,14 +48,19 @@ bool Config_loadToml(const std::string &path, RawSite &raw)
 
     RawSite measured;
     auto arm = table["arm"];
-    if (!readNumber(arm["upper_mm"], measured.arm.upperMm) ||
-        !readNumber(arm["forearm_mm"], measured.arm.forearmMm) ||
-        !readNumber(arm["j3_ratio"], measured.arm.j3Ratio))
+    double upperMm = 0;
+    double forearmMm = 0;
+    double j3Ratio = 0;
+    double j2Ratio = 0;
+    if (!readNumber(arm["upper_mm"], upperMm) ||
+        !readNumber(arm["forearm_mm"], forearmMm) ||
+        !readNumber(arm["j3_ratio"], j3Ratio))
         return false;
-    if (measured.arm.upperMm <= 0 || measured.arm.forearmMm <= 0 || measured.arm.j3Ratio == 0)
+    if (upperMm <= 0 || forearmMm <= 0 || j3Ratio == 0)
         return false;
-    if (arm["j2_ratio"] && !readNumber(arm["j2_ratio"], measured.arm.j2Ratio))
+    if (arm["j2_ratio"] && !readNumber(arm["j2_ratio"], j2Ratio))
         return false;
+    measured.arm.configure(upperMm, forearmMm, j3Ratio, j2Ratio);
     if (!readJoints(arm["dual_left_deg"], measured.dualLeft) ||
         !readJoints(arm["dual_right_deg"], measured.dualRight))
         return false;
@@ -87,8 +92,9 @@ bool Config_loadToml(const std::string &path, RawSite &raw)
     auto crop = table["camera"]["crop_px"];
     measured.crop.x = crop[0].value_or(-1);
     measured.crop.y = crop[1].value_or(-1);
-    if (measured.crop.x < 0 || measured.crop.y < 0 || measured.crop.x > ImageWidth - YoloSize ||
-        measured.crop.y > ImageHeight - YoloSize)
+    if (measured.crop.x < 0 || measured.crop.y < 0 ||
+        measured.crop.x > Camera::Width - YoloDetector::InputSize ||
+        measured.crop.y > Camera::Height - YoloDetector::InputSize)
         return false;
 
     auto game = table["game"];

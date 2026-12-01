@@ -11,7 +11,7 @@ struct LegacyLetterbox
 
     explicit LegacyLetterbox(cv::Rect region) : roi(region)
     {
-        const int side = scara::YoloSize;
+        const int side = scara::YoloDetector::InputSize;
         scale = std::min(double(side) / roi.width, double(side) / roi.height);
         cv::Size size(cvRound(roi.width * scale), cvRound(roi.height * scale));
         content = {(side - size.width) / 2, (side - size.height) / 2, size.width, size.height};
@@ -21,7 +21,7 @@ struct LegacyLetterbox
     {
         cv::Mat rgb;
         cv::cvtColor(source(roi), rgb, cv::COLOR_BGR2RGB);
-        cv::Mat canvas(scara::YoloSize, scara::YoloSize, CV_8UC3, cv::Scalar::all(114));
+        cv::Mat canvas(scara::YoloDetector::InputSize, scara::YoloDetector::InputSize, CV_8UC3, cv::Scalar::all(114));
         cv::resize(rgb, canvas(content), content.size());
         return canvas;
     }

@@ -127,12 +127,12 @@ int main(int argc, char **argv)
     sameInput(source, {300,70,650,600}, fixture+"fixed-input.png");
     cv::Mat expectedRgb;
     cv::cvtColor(source(cv::Rect(375,8,640,640)), expectedRgb, cv::COLOR_BGR2RGB);
-    auto direct = scara::Vision_prepare(source, {375, 8});
+    auto direct = scara::YoloDetector::prepare(source, {375, 8});
     check(direct.size()==cv::Size(640,640) && cv::norm(direct,expectedRgb,cv::NORM_INF)==0,
           "Direct crop changed pixels or channel order");
     const cv::Rect corner(source.cols - 640, source.rows - 640, 640, 640);
     cv::cvtColor(source(corner), expectedRgb, cv::COLOR_BGR2RGB);
-    check(cv::norm(scara::Vision_prepare(source, corner.tl()), expectedRgb, cv::NORM_INF)==0,
+    check(cv::norm(scara::YoloDetector::prepare(source, corner.tl()), expectedRgb, cv::NORM_INF)==0,
           "Direct crop at the bottom-right corner changed pixels");
 
     std::string packet;
@@ -168,23 +168,23 @@ int main(int argc, char **argv)
     }
     check(maximum<.0001, "Original-image bounding boxes changed");
     auto originalSource = source.clone();
-    scara::Vision_draw(source, {});
+    scara::YoloDetector::draw(source, {});
     check(cv::norm(source,originalSource,cv::NORM_INF)==0, "Empty detection altered frame");
-    scara::Vision_draw(source, pieces);
+    scara::YoloDetector::draw(source, pieces);
     check(source.size()==originalSource.size(), "Drawing changed the display field of view");
     check(cv::norm(source,originalSource,cv::NORM_INF)>0, "Drawing did not annotate the frame");
     cv::Mat tiny(12,20,CV_8UC3,cv::Scalar::all(0));
-    scara::Vision_draw(tiny, {{12,.9,{0,0,5,5}}});
+    scara::YoloDetector::draw(tiny, {{12,.9,{0,0,5,5}}});
     check(tiny.size()==cv::Size(20,12),
           "Clipped Chinese label changed the image size");
     const char *names[] = {"黑将","黑士","黑象","黑马","黑车","黑炮","黑卒","红帅","红仕","红相","红马","红车","红炮","红兵"};
     cv::FontFace font("uni");
     cv::Mat blank(120,160,CV_8UC3,cv::Scalar::all(0));
     std::vector<cv::Mat> masks;
-    for (int id=0; id<scara::YoloClasses; ++id)
+    for (int id=0; id<scara::YoloDetector::ClassCount; ++id)
     {
         blank.setTo(cv::Scalar::all(0));
-        scara::Vision_draw(blank, {{id,.93,{30,40,50,45}}});
+        scara::YoloDetector::draw(blank, {{id,.93,{30,40,50,45}}});
         cv::Mat label=blank(cv::Rect(30,16,90,24)), expected=label.clone();
         expected.setTo(id<7 ? cv::Scalar(255,180,65) : cv::Scalar(65,85,245));
         cv::putText(expected, std::string(names[id])+" 0.93", {2,19}, cv::Scalar::all(255), font, 18);

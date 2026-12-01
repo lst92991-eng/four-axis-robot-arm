@@ -33,7 +33,8 @@ target_link_libraries(scara_move PUBLIC scara_arm)
 target_link_libraries(scara_arm PUBLIC ${OpenCV_LIBS})
 add_library(scara_site app/site.cpp third_party/site_toml/site_toml.cpp)
 target_include_directories(scara_site SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/tomlplusplus")
-target_link_libraries(scara_site PUBLIC scara_arm scara_geometry)
+target_link_libraries(scara_site PUBLIC scara_arm scara_geometry
+  $<$<AND:$<CXX_COMPILER_ID:GNU>,$<VERSION_LESS:$<CXX_COMPILER_VERSION>,9.0>>:stdc++fs>)
 add_library(scara_match app/game.cpp vision/read_board.cpp)
 target_link_libraries(scara_match PUBLIC scara_site scara_move scara_engine scara_vision_core)
 

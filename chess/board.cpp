@@ -1,4 +1,4 @@
-// 从实盘建立棋局，确认一手后更新数字棋谱。
+// 从实盘建立棋局，校验人手差分并在确认后更新数字棋谱。
 #include "chess.hpp"
 #include <string_view>
 
@@ -6,7 +6,7 @@ namespace scara
 {
 //---------开局区---------
 // 返回标准开局的 10×9 字符棋盘，行号从黑方底线起算。
-Board Chess_initialBoard()
+Board ChessGame::initialBoard()
 {
     // 标准开局按行保存，小写为黑方，大写为红方，'.' 为空位。
     const char rows[Rows][Columns + 1] = {
@@ -37,8 +37,8 @@ Board Chess_initialBoard()
     return board;
 }
 
-// 验证实盘并建立 game 的起始盘面、执色与空棋谱。编码有效且将帅各一枚返回 true，否则返回 false。
-bool Chess_reset(ChessGame &game, const Board &board, bool redToMove, bool humanRed)
+// 验证实盘并建立起始盘面、执色与空棋谱。编码有效且将帅各一枚返回 true，否则返回 false。
+bool ChessGame::reset(const Board &opening, bool redToMove, bool humanRed)
 {
     // 开局必须有一将一帅，每个格子只能使用已知棋子或空格。
     int blackKingCount = 0;
@@ -46,7 +46,7 @@ bool Chess_reset(ChessGame &game, const Board &board, bool redToMove, bool human
     // 模型类别共用的字符表提供双方棋子的有效编码范围。
     std::string_view symbols = PieceSymbols;
 
-    for (const auto &row : board)
+    for (const auto &row : opening)
     {
         for (char piece : row)
         {
@@ -69,20 +69,20 @@ bool Chess_reset(ChessGame &game, const Board &board, bool redToMove, bool human
         return false;
 
     // 初始盘面留给引擎重放，当前盘面随每一手更新。
-    game.startBoard = board;
-    game.board = board;
-    game.moves.clear();
+    startBoard_ = opening;
+    board_ = opening;
+    moves_.clear();
     // 保存开局所选的先手与执色，用于分配接下来的动作。
-    game.redToMove = redToMove;
-    game.humanRed = humanRed;
+    redToMove_ = redToMove;
+    humanRed_ = humanRed;
     // 验证和初始化都已完成，对局进入可继续行棋的状态。
-    game.result = Playing;
+    result_ = Playing;
     return true;
 }
 
-//---------一手棋区---------
+//---------一手棋校验区---------
 // 将已确认或待预演的 move 应用到传入盘面，写入起点和终点两个格子。
-void Chess_movePiece(Board &board, const Move &move)
+void ChessGame::movePiece(Board &board, const Move &move)
 {
     // 棋子移到终点，起点清空。吃子时原来的终点棋子被覆盖。
     char piece = board[move.fromRow][move.fromCol];
@@ -91,7 +91,7 @@ void Chess_movePiece(Board &board, const Move &move)
 }
 
 // 将 move 的四个数字行列与引擎合法表比对，恰好匹配一次才确认。
-bool Chess_isListed(const MoveList &legal, const Move &move)
+bool ChessGame::isListed(const MoveList &legal, const Move &move)
 {
     // 起点和终点都相同，才算引擎给出的同一手棋。
     int matches = 0;
@@ -107,7 +107,7 @@ bool Chess_isListed(const MoveList &legal, const Move &move)
 }
 
 // 比较手走前后两盘。唯一变化符合合法表时写入 move 并返回 true，实盘有歧义或不合法时返回 false。
-bool Chess_inferMove(const Board &before, const Board &after, const MoveList &legal, Move &move)
+bool ChessGame::inferMove(const Board &before, const Board &after, const MoveList &legal, Move &move)
 {
     // 起终点先保持未发现，用来识别整盘是否恰好只有两格改变。
     Move candidate;
@@ -155,7 +155,7 @@ bool Chess_inferMove(const Board &before, const Board &after, const MoveList &le
         return false;
 
     // 同一手还必须在引擎返回的合法表里唯一匹配。
-    if (!Chess_isListed(legal, candidate))
+    if (!isListed(legal, candidate))
         return false;
 
     // 只把校验完成的走法交给对局层，随后才会更新棋谱。
@@ -163,13 +163,18 @@ bool Chess_inferMove(const Board &before, const Board &after, const MoveList &le
     return true;
 }
 
-//---------确认与记谱区---------
-// 将实盘已确认的一手追加到 game，更新当前盘面并切换行棋方。
-void Chess_commit(ChessGame &game, const Move &move)
+//---------确认记谱与终局区---------
+// 将实盘已确认的一手追加到当前棋局，更新盘面并切换行棋方。
+void ChessGame::commit(const Move &move)
 {
-    // 实盘已确认，先保存走法，再更新盘面和行棋方。
-    game.moves.push_back(move);
-    Chess_movePiece(game.board, move);
-    game.redToMove = !game.redToMove;
+    moves_.push_back(move);
+    movePiece(board_, move);
+    redToMove_ = !redToMove_;
+}
+
+// 无合法着法时，象棋的困毙和将死都按当前行棋方负处理。
+void ChessGame::markNoLegalMoves()
+{
+    result_ = redToMove_ ? BlackWon : RedWon;
 }
 } // namespace scara

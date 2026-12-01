@@ -1,10 +1,11 @@
-// 替换视频源，核对每次调用只读一次，以及失败时的输出。
+// 替换视频源，核对 Camera 类每次调用只读一次、失败恢复以及析构自动释放。
 #include <opencv2/videoio.hpp>
 #include <iostream>
 #include <stdexcept>
 
 namespace mock {
 int reads = 0;
+int releases = 0;
 int queueSize = 0;
 cv::Size mode{640, 480};
 bool allowOpen = true, dropFrame = false, decoderError = false;
@@ -28,8 +29,12 @@ public:
         else if (property == CAP_PROP_BUFFERSIZE) mock::queueSize = int(value);
         return true;
     }
-    void release() { opened = false; }
-    bool read(Mat& frame)
+    void release()
+    {
+        if (opened) ++mock::releases;
+        opened = false;
+    }
+    bool read(Mat &frame)
     {
         ++mock::reads;
         if (!opened || mock::dropFrame) { frame.release(); return false; }
@@ -55,41 +60,44 @@ int main()
     using namespace scara;
     try
     {
-        mock::allowOpen = false;
-        check(!Camera_open(), "Failed open was not reported");
-        check(Camera_read().empty(), "Failed open returned stale data");
-        mock::allowOpen = true;
-        check(Camera_open(), "Source open failed");
-        check(mock::queueSize == 1, "Persistent camera should request one buffer");
-        check(mock::reads == 1, "Open read ahead of the caller");
-        check(mock::mode == cv::Size(1280, 720), "Open did not set the calibrated capture mode");
-        mock::dropFrame = true;
-        check(Camera_read().empty() && mock::reads == 2, "Read retried a missing frame");
+        {
+            Camera camera;
+            mock::allowOpen = false;
+            check(!camera.open(), "Failed open was not reported");
+            check(camera.read().empty(), "Failed open returned stale data");
+            mock::allowOpen = true;
+            check(camera.open(), "Source open failed");
+            check(mock::queueSize == 1, "Persistent camera should request one buffer");
+            check(mock::reads == 1, "Open read ahead of the caller");
+            check(mock::mode == cv::Size(Camera::Width, Camera::Height), "Open did not set the calibrated capture mode");
+            mock::dropFrame = true;
+            check(camera.read().empty() && mock::reads == 2, "Read retried a missing frame");
 
-        mock::dropFrame = false;
-        cv::Mat previous = Camera_read();
-        check(!previous.empty() && previous.at<uchar>(0, 0) == 3, "Next call failed to recover");
-        cv::Mat next = Camera_read();
-        check(!next.empty() && previous.at<uchar>(0, 0) == 3 && next.at<uchar>(0, 0) == 4,
-              "Another read modified the previous frame");
+            mock::dropFrame = false;
+            cv::Mat previous = camera.read();
+            check(!previous.empty() && previous.at<uchar>(0, 0) == 3, "Next call failed to recover");
+            cv::Mat next = camera.read();
+            check(!next.empty() && previous.at<uchar>(0, 0) == 3 && next.at<uchar>(0, 0) == 4,
+                  "Another read modified the previous frame");
 
-        mock::decoderError = true;
-        bool decoderErrorSeen = false;
-        try { Camera_read(); }
-        catch (const cv::Exception &e) { decoderErrorSeen = e.err == "Injected decode failure"; }
-        check(decoderErrorSeen && mock::reads == 5, "Lost the original decoder error");
-        mock::decoderError = false;
-        Camera_close();
-        check(Camera_read().empty(), "Closed source delivered a frame");
-        Camera_open();
-        check(!Camera_read().empty(), "Reopen did not deliver a frame");
-        Camera_close();
-        std::cout << "PASS one read per call, failure, recovery, frame lifetime, close and reopen\n";
+            mock::decoderError = true;
+            bool decoderErrorSeen = false;
+            try { camera.read(); }
+            catch (const cv::Exception &e) { decoderErrorSeen = e.err == "Injected decode failure"; }
+            check(decoderErrorSeen && mock::reads == 5, "Lost the original decoder error");
+            mock::decoderError = false;
+            camera.close();
+            check(mock::releases == 1 && camera.read().empty(), "Closed source delivered a frame");
+            check(camera.open(), "Reopen failed");
+            check(!camera.read().empty(), "Reopen did not deliver a frame");
+        }
+        // 离开作用域时由 ~Camera() 自动释放底层句柄。
+        check(mock::releases == 2, "Destructor did not release active capture handle");
+        std::cout << "PASS one read per call, failure, recovery, frame lifetime, close, reopen and RAII destructor\n";
         return 0;
     }
-    catch (const std::exception& e)
+    catch (const std::exception &e)
     {
-        Camera_close();
         std::cerr << e.what() << '\n';
         return 1;
     }

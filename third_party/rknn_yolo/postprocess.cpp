@@ -28,7 +28,7 @@ static float deqnt_affine_to_f32(int8_t qnt, int32_t zp, float scale) { return (
 static void process_i8_rv1106(const YoloHead &head, int index, std::vector<Detection> &boxes)
 {
     const int grid = YoloGrid[index];
-    const int stride = YoloSize / grid;
+    const int stride = YoloDetector::InputSize / grid;
     const float threshold = 0.5;
     const int32_t zp = head.zeroPoint;
     const float scale = head.scale;
@@ -40,7 +40,7 @@ static void process_i8_rv1106(const YoloHead &head, int index, std::vector<Detec
                 const int8_t *hw_ptr = row + w * YoloChannels + a * YoloBoxValues;
                 int8_t maxClassProbs = hw_ptr[5];
                 int maxClassId = 0;
-                for (int k = 1; k < YoloClasses; ++k) {
+                for (int k = 1; k < YoloDetector::ClassCount; ++k) {
                     int8_t prob = hw_ptr[5 + k];
                     if (prob > maxClassProbs) {
                         maxClassId = k;
@@ -82,7 +82,7 @@ std::vector<Detection> Vision_decode(const YoloHead heads[YoloHeads], cv::Point 
 
     // 同一枚棋子的不同类别预测也互相去重，取框顺序与既有模型回放一致。
     const float overlapThreshold = 0.45;
-    cv::Rect2d crop(origin.x, origin.y, YoloSize, YoloSize);
+    cv::Rect2d crop(origin.x, origin.y, YoloDetector::InputSize, YoloDetector::InputSize);
     std::vector<Detection> pieces;
     for (size_t i = 0; i < candidates.size(); ++i) {
         Detection &piece = candidates[i];

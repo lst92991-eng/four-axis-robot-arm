@@ -1,6 +1,5 @@
 // 三点生成交点，本帧棋子按最近的交点归格。
 #include "geometry.hpp"
-#include "capture.hpp"
 #include <opencv2/imgproc.hpp>
 #include <cmath>
 #include <limits>
@@ -13,10 +12,8 @@ namespace scara
 //             |  行方向向下，共 9 格
 //             v  列方向向右，共 8 格
 // 红左 (9,0) +---------------------->+ 红右 (9,8)
-Geometry Geometry_calibrate(BoardPoint redLeft, BoardPoint redRight, BoardPoint blackLeft)
+void BoardGeometry::calibrate(BoardPoint redLeft, BoardPoint redRight, BoardPoint blackLeft)
 {
-    Geometry board;
-
     // 10 行与 9 列指交点数量，首尾相隔的格数各少一。
     int rowCount = Rows - 1;
     int columnCount = Columns - 1;
@@ -30,7 +27,7 @@ Geometry Geometry_calibrate(BoardPoint redLeft, BoardPoint redRight, BoardPoint 
     // 原图中横竖间距略有不同，归格用两者平均值作为一格。
     double rowLengthPx = std::hypot(rowStepPx.x, rowStepPx.y);
     double columnLengthPx = std::hypot(columnStepPx.x, columnStepPx.y);
-    board.gridStepPx = (rowLengthPx + columnLengthPx) / 2.0;
+    gridStepPx_ = (rowLengthPx + columnLengthPx) / 2.0;
 
     // 同一组行列也生成机械臂的基座毫米坐标。
     cv::Point2d rowSpanMm = redLeft.xy - blackLeft.xy;
@@ -54,17 +51,21 @@ Geometry Geometry_calibrate(BoardPoint redLeft, BoardPoint redRight, BoardPoint 
             cv::Point2d baseOffset = rowOffsetMm + columnOffsetMm;
 
             // 分别把偏移加回各自的黑左坐标，视觉和运动从同一行列查值。
-            BoardPoint &point = board.cell[row][col];
+            BoardPoint &point = cells_[row][col];
             point.pixel = blackLeft.pixel + pixelOffset;
             point.xy = blackLeft.xy + baseOffset;
         }
     }
-    return board;
+}
+
+const BoardPoint &BoardGeometry::at(int row, int col) const
+{
+    return cells_[row][col];
 }
 
 //---------棋子归格区---------
-// 输入标定格表和原图检测框，将本帧棋子归入 cells。有效返回 true，偏位、冲突或输入无效返回 false。
-bool Geometry_assign(const Geometry &board, const std::vector<Detection> &pieces, Board &cells)
+// 用内部标定格表将原图检测框归入 cells。有效返回 true，偏位、冲突或输入无效返回 false。
+bool BoardGeometry::assign(const std::vector<Detection> &pieces, Board &cells) const
 {
     // 用本帧检测重新填盘，每个未检出的格子先记为空格。
     for (auto &row : cells)
@@ -73,10 +74,10 @@ bool Geometry_assign(const Geometry &board, const std::vector<Detection> &pieces
     }
 
     // 用平均格距把两道门槛换成像素。0.85 格用于忽略远处弃子，较小的容差用于检查棋子是否放正。
-    double discardDistancePx = 0.85 * board.gridStepPx;
-    double tolerancePx = board.assignmentTolerance * board.gridStepPx;
+    double discardDistancePx = 0.85 * gridStepPx_;
+    double tolerancePx = assignmentTolerance_ * gridStepPx_;
     // 原图的有效区域用于检查中心，图像的右边和下边界之外不能归格。
-    const cv::Rect2d image(0, 0, ImageWidth, ImageHeight);
+    const cv::Rect2d image(0, 0, Camera::Width, Camera::Height);
 
     for (const Detection &piece : pieces)
     {
@@ -90,7 +91,7 @@ bool Geometry_assign(const Geometry &board, const std::vector<Detection> &pieces
         cv::Point2d center(centerXPx, centerYPx);
 
         // 类别须对应 14 个有效棋子编码，置信度须在 0.5～1.0 内。
-        bool knownClass = piece.classId >= 0 && piece.classId < YoloClasses;
+        bool knownClass = piece.classId >= 0 && piece.classId < YoloDetector::ClassCount;
         bool validScore = piece.confidence >= 0.5 && piece.confidence <= 1.0;
         // 检测框须有面积，且中心仍在原图内，这两个条件共同表示可用的框。
         bool hasBoxArea = !box.empty();
@@ -110,7 +111,7 @@ bool Geometry_assign(const Geometry &board, const std::vector<Detection> &pieces
             for (int col = 0; col < Columns; ++col)
             {
                 // 用原图上的横纵像素差求欧氏距离，统一比较不同方向的偏移。
-                const cv::Point2d &pixel = board.cell[row][col].pixel;
+                const cv::Point2d &pixel = cells_[row][col].pixel;
                 double deltaXPx = center.x - pixel.x;
                 double deltaYPx = center.y - pixel.y;
                 double distancePx = std::hypot(deltaXPx, deltaYPx);
@@ -144,8 +145,8 @@ bool Geometry_assign(const Geometry &board, const std::vector<Detection> &pieces
 }
 
 //---------格点预览区---------
-// 输入原图和标定格表，返回标有 90 个交点和数字行列的画面副本。
-cv::Mat Geometry_draw(const cv::Mat &source, const Geometry &board)
+// 输入原图，返回标有 90 个交点和数字行列的画面副本。
+cv::Mat BoardGeometry::draw(const cv::Mat &source) const
 {
     // 在原图的副本上画交点和数字行列。
     cv::Mat image = source.clone();
@@ -159,7 +160,7 @@ cv::Mat Geometry_draw(const cv::Mat &source, const Geometry &board)
         for (int col = 0; col < Columns; ++col)
         {
             // 交点直接取标定像素，文字标注同一个格的行和列。
-            cv::Point2d pixel = board.cell[row][col].pixel;
+            cv::Point2d pixel = cells_[row][col].pixel;
             cv::Point2d labelPixel = pixel + labelOffsetPx;
             std::string label = cv::format("%d,%d", row, col);
             // 黄点用于对实物交点，旁边的红字帮助核对方位和格号。
