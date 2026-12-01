@@ -1,6 +1,6 @@
 // 由现场读数建立关节换算，再生成全部 90 个格点目标。
 #include "site.hpp"
-#include "config/site_toml.hpp"
+#include "third_party/site_toml/site_toml.hpp"
 #include <cmath>
 #include <limits>
 

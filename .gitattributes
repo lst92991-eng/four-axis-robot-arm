@@ -1,31 +1,27 @@
 # Authored text uses LF; captured evidence and upstream model records retain their bytes.
 *.cpp text eol=lf
 *.hpp text eol=lf
+*.cmake text eol=lf
 *.py text eol=lf
 *.md text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
 *.json text eol=lf
-tools/*.sh text eol=lf
+*.toml text eol=lf
+scripts/*.sh text eol=lf
+scripts/*.cmd text eol=crlf
 *.png binary
 *.jpg binary
 *.rknn binary
-temp/gpio-audit-20261106/** -text -whitespace
-temp/rv1106-logs/** -text -whitespace
-temp/grid-fix/** -text -whitespace
-models/** -text -whitespace
+*.nnue binary
+*.tar.gz binary
 docs/evidence/** -text -whitespace
 images/J1-20261109-d3b08bf8/** -text -whitespace
 images/common-20261111-41f870bf/** -text -whitespace
 images/common-20261123-9fc6a5de/** -text -whitespace
-bench/*.cmd text eol=crlf
-hardware/motor-driver/netlist.enet -text -whitespace
 # Firmware build IDs hash source bytes; retain recorded line endings.
 firmware/** -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
-tests/*.c text eol=lf
-tests/**/*.h text eol=lf
-manual_control/*.html text eol=lf
-engine/pikafish-2023-03-05/pikafish -text
-engine/pikafish-2023-03-05/** -text -whitespace
-*.nnue binary
-*.tar.gz binary
+test/*.c text eol=lf
+test/**/*.h text eol=lf
+third_party/pikafish/pikafish-2023-03-05/pikafish -text
+third_party/pikafish/pikafish-2023-03-05/** -text -whitespace

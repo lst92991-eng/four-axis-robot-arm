@@ -1,6 +1,6 @@
 // RV1106 上的模型加载、推理和释放。
 #include "yolo.hpp"
-#include "models/xiangqi14-local-v3/rknn_buffers.hpp"
+#include "third_party/rknn_yolo/rknn_buffers.hpp"
 
 namespace scara
 {
