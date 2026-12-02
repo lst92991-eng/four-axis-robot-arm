@@ -18,6 +18,7 @@ struct RawSite
     RawCorner redLeft;
     RawCorner redRight;
     RawCorner blackLeft;
+    cv::Point2d blackRight;
     WorkHeights heights;
     SpeedLimits speed;
     JointTarget observe;

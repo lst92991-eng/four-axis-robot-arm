@@ -9,7 +9,7 @@ static int points(const std::string &path)
     scara::SiteConfig site;
     if (!site.load(path))
     {
-        std::cerr << "请核对安装表的双肘、三点和盘外弃子位\n";
+        std::cerr << "请核对安装表的双肘、四个像素角点、三个示教角和盘外弃子位\n";
         return 1;
     }
     auto transfer = site.arm.transferPose();

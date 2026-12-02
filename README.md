@@ -19,7 +19,7 @@
 
 ## 安装与验证
 
-以 [installation.toml](installation.toml) 为模板填写 `site/installation.toml`（或直接通过 `SCARA_SITE` 指定）。先示教左右肘对准同一棋子，再记录红左、红右、黑左的像素与驱动角，最后补齐贴子、搬运、观察和盘外弃子位。模板中的弃子位待实测。
+以 [installation.toml](installation.toml) 为模板填写 `site/installation.toml`（或直接通过 `SCARA_SITE` 指定）。先示教左右肘对准同一棋子，再记录红左、红右、黑左、黑右四个印刷角点的原图像素。实物示教记录红左、红右、黑左三处的驱动角，最后补齐贴子、搬运、观察和盘外弃子位。模板中的弃子位待实测。
 
 - Windows 在项目根目录运行 [01-build.cmd](scripts/01-build.cmd)，再运行 [40-game-sim.cmd](scripts/40-game-sim.cmd) `--all`。 [台架命令说明](test/bench/README.md)
 - RV1106 用 OpenCV 5.0.0 SDK、RKNN SDK 和 `-DCMAKE_TOOLCHAIN_FILE=third_party/cmake/rv1106.cmake -DSCARA_WITH_RKNN=ON -DBUILD_TESTING=OFF` 配置并构建 `scara_game`。 [启动脚本](scripts/run-game.sh)

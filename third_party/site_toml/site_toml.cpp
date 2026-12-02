@@ -26,14 +26,20 @@ static bool readJoints(Node node, JointTarget &joints)
     return readNumber(node[0], joints.j2Deg) && readNumber(node[1], joints.j3Deg);
 }
 
-static bool readCorner(Node node, RawCorner &corner)
+static bool readPixel(Node node, cv::Point2d &pixel)
 {
-    if (!readNumber(node[0], corner.pixel.x) || !readNumber(node[1], corner.pixel.y) ||
-        !readNumber(node[2], corner.joints.j2Deg) || !readNumber(node[3], corner.joints.j3Deg))
+    if (!readNumber(node[0], pixel.x) || !readNumber(node[1], pixel.y))
         return false;
 
-    return corner.pixel.x >= 0 && corner.pixel.x < Camera::Width &&
-           corner.pixel.y >= 0 && corner.pixel.y < Camera::Height;
+    return pixel.x >= 0 && pixel.x < Camera::Width &&
+           pixel.y >= 0 && pixel.y < Camera::Height;
+}
+
+static bool readCorner(Node node, RawCorner &corner)
+{
+    return readPixel(node, corner.pixel) &&
+           readNumber(node[2], corner.joints.j2Deg) &&
+           readNumber(node[3], corner.joints.j3Deg);
 }
 
 bool Config_loadToml(const std::string &path, RawSite &raw)
@@ -107,12 +113,8 @@ bool Config_loadToml(const std::string &path, RawSite &raw)
     auto board = table["board"];
     if (!readCorner(board["red_left"], measured.redLeft) ||
         !readCorner(board["red_right"], measured.redRight) ||
-        !readCorner(board["black_left"], measured.blackLeft))
-        return false;
-
-    cv::Point2d rowSpanPx = measured.redLeft.pixel - measured.blackLeft.pixel;
-    cv::Point2d columnSpanPx = measured.redRight.pixel - measured.redLeft.pixel;
-    if (rowSpanPx.cross(columnSpanPx) == 0)
+        !readCorner(board["black_left"], measured.blackLeft) ||
+        !readPixel(board["black_right"], measured.blackRight))
         return false;
 
     raw = measured;

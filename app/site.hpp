@@ -14,8 +14,10 @@ public:
 
     // 连杆尺寸、带方向的关节换算和换肘姿态。
     ArmModel arm;
-    // 固定棋盘的像素坐标与基座毫米坐标。
+    // 四点透视映射生成的 90 格原图像素坐标表。
     BoardGeometry board;
+    // 实物示教三点单独推算的各交点基座毫米坐标，与视觉共用行列号。
+    cv::Point2d cellsMm[Rows][Columns]{};
     // 各交点的 J2、J3 目标驱动角，单位度。
     JointTarget cells[Rows][Columns]{};
     // 相机核盘时机械臂停留的驱动角，单位度。

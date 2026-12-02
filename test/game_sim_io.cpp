@@ -42,15 +42,15 @@ bool YoloDetector::run(const cv::Mat &, cv::Point, std::vector<Detection> &piece
         {
             char piece = seen[row][col];
             if (piece == '.') continue;
-            cv::Point2d p = board.at(row, col).pixel;
+            cv::Point2d p = board.at(row, col);
             int label = int(std::string(PieceSymbols).find(piece));
             pieces.push_back({label, 0.95, {p.x - 3, p.y - 3, 6, 6}});
         }
     if (scenario == "capture" && reads > 6)
     {
         // 模拟被吃棋仍在原图内，位于行 5、列 9.25 的弃子处。
-        cv::Point2d cell = board.at(5, 8).pixel;
-        cv::Point2d step = cell - board.at(5, 7).pixel;
+        cv::Point2d cell = board.at(5, 8);
+        cv::Point2d step = cell - board.at(5, 7);
         cv::Point2d discard = cell + 1.25 * step;
         pieces.push_back({6, 0.95, {discard.x - 3, discard.y - 3, 6, 6}});
     }

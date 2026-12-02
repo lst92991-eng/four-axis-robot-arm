@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>棋盘取点</title>
+<style>
+:root { color-scheme: light; font: 17px/1.5 "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
+body { margin: 0; color: #17242f; background: #f5f7fa; }
+main { max-width: 1280px; margin: auto; padding: 22px; }
+h1 { font-size: 25px; margin: 0 0 5px; }
+p { margin: 0 0 15px; }
+.actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+button, .choose { padding: 7px 14px; border-radius: 4px; border: 1px solid #a9b5bf; background: white; color: #17242f; font: inherit; cursor: pointer; }
+.choose { background: #285b82; color: white; border-color: #285b82; }
+.choose:focus-within { outline: 2px solid #111; outline-offset: 2px; }
+.choose input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+button:disabled { opacity: .5; cursor: default; }
+ol { display: flex; gap: 12px; flex-wrap: wrap; padding: 0; margin: 15px 0 10px; list-style: none; }
+li { background: white; border: 1px solid #d3dce3; padding: 7px 12px; min-width: 165px; }
+li strong { display: block; }
+output { font: 15px/1.4 Consolas, monospace; }
+#notice { min-height: 26px; }
+canvas { display: block; width: 100%; height: auto; cursor: crosshair; background: white; }
+canvas[hidden] { display: none; }
+</style>
+</head>
+<body>
+<main>
+<h1>棋盘取点</h1>
+<p>按红左 (9, 0)、红右 (9, 8)、黑左 (0, 0)、黑右 (0, 8) 的顺序点击四个印刷角点，记录下方显示的原图像素坐标。</p>
+<div class="actions">
+  <label class="choose">选择棋盘照片<input id="photo" type="file" accept="image/*"></label>
+  <button id="undo" type="button" disabled>撤销最后一点</button>
+  <button id="toggleGrid" type="button" disabled>隐藏 90 格预览</button>
+  <span id="size"></span>
+</div>
+<ol id="points">
+  <li><strong>1　红左 (9, 0)</strong><output id="p0">未选</output></li>
+  <li><strong>2　红右 (9, 8)</strong><output id="p1">未选</output></li>
+  <li><strong>3　黑左 (0, 0)</strong><output id="p2">未选</output></li>
+  <li><strong>4　黑右 (0, 8)</strong><output id="p3">未选</output></li>
+</ol>
+<p id="notice" role="status">请选择一张棋盘原图。</p>
+<canvas id="canvas" aria-label="点击棋盘照片选择四个角点" hidden></canvas>
+</main>
+<script>
+const picker = document.querySelector("#photo");
+const canvas = document.querySelector("#canvas");
+const paint = canvas.getContext("2d");
+const undo = document.querySelector("#undo");
+const toggleGrid = document.querySelector("#toggleGrid");
+const size = document.querySelector("#size");
+const notice = document.querySelector("#notice");
+const outputs = [...document.querySelectorAll("output")];
+const names = ["红左 (9, 0)", "红右 (9, 8)", "黑左 (0, 0)", "黑右 (0, 8)"];
+const shortNames = ["红左", "红右", "黑左", "黑右"];
+const colors = ["#a22323", "#a22323", "#203c52", "#203c52"];
+const points = [];
+let photo;
+let showGrid = true;
+
+function isConvexQuad(quad) {
+  let sign = 0;
+  for (let i = 0; i < 4; ++i) {
+    const a = quad[i], b = quad[(i + 1) % 4], c = quad[(i + 2) % 4];
+    const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+    if (!Number.isFinite(cross) || Math.abs(cross) < 1e-6) return false;
+    if (i === 0) sign = cross > 0 ? 1 : -1;
+    else if ((cross > 0 ? 1 : -1) !== sign) return false;
+  }
+  return true;
+}
+
+function solveHomography(rl, rr, bl, br) {
+  const src = [[0, 9], [8, 9], [0, 0], [8, 0]];
+  const dst = [[rl.x, rl.y], [rr.x, rr.y], [bl.x, bl.y], [br.x, br.y]];
+  const m = [];
+  for (let i = 0; i < 4; ++i) {
+    const [x, y] = src[i], [u, v] = dst[i];
+    m.push([x, y, 1, 0, 0, 0, -x * u, -y * u, u]);
+    m.push([0, 0, 0, x, y, 1, -x * v, -y * v, v]);
+  }
+  for (let col = 0; col < 8; ++col) {
+    let pivot = col;
+    for (let row = col + 1; row < 8; ++row) {
+      if (Math.abs(m[row][col]) > Math.abs(m[pivot][col])) pivot = row;
+    }
+    if (Math.abs(m[pivot][col]) < 1e-12) return null;
+    [m[col], m[pivot]] = [m[pivot], m[col]];
+    const div = m[col][col];
+    for (let j = col; j <= 8; ++j) m[col][j] /= div;
+    for (let row = 0; row < 8; ++row) {
+      if (row === col) continue;
+      const factor = m[row][col];
+      for (let j = col; j <= 8; ++j) m[row][j] -= factor * m[col][j];
+    }
+  }
+  const h = m.map(r => r[8]);
+  if (!h.every(Number.isFinite)) return null;
+  return [
+    [h[0], h[1], h[2]],
+    [h[3], h[4], h[5]],
+    [h[6], h[7], 1],
+  ];
+}
+
+function projectPoint(H, col, row) {
+  const w = H[2][0] * col + H[2][1] * row + H[2][2];
+  return {
+    x: (H[0][0] * col + H[0][1] * row + H[0][2]) / w,
+    y: (H[1][0] * col + H[1][1] * row + H[1][2]) / w,
+  };
+}
+
+function render() {
+  paint.drawImage(photo, 0, 0);
+  let validQuad = false;
+  if (points.length === 4) {
+    const [rl, rr, bl, br] = points;
+    const H = isConvexQuad([bl, br, rr, rl]) ? solveHomography(rl, rr, bl, br) : null;
+    validQuad = H !== null;
+    if (validQuad && showGrid) {
+      paint.font = "11px Consolas, monospace";
+      for (let row = 0; row < 10; ++row) {
+        for (let col = 0; col < 9; ++col) {
+          const p = projectPoint(H, col, row);
+          paint.fillStyle = "#ffff00";
+          paint.beginPath();
+          paint.arc(p.x, p.y, 3, 0, Math.PI * 2);
+          paint.fill();
+          paint.fillStyle = "#ff2020";
+          paint.fillText(row + "," + col, p.x + 4, p.y - 4);
+        }
+      }
+    }
+  }
+  points.forEach(({x, y}, index) => {
+    paint.strokeStyle = "#ffffff";
+    paint.lineWidth = 3;
+    paint.beginPath();
+    paint.arc(x, y, 8, 0, Math.PI * 2);
+    paint.stroke();
+    const top = Math.max(4, y - 30);
+    const left = Math.min(x + 12, canvas.width - 100);
+    paint.fillStyle = colors[index];
+    paint.fillRect(left, top, 77, 26);
+    paint.fillStyle = "#ffffff";
+    paint.font = 'bold 17px "Microsoft YaHei", "Noto Sans CJK SC", sans-serif';
+    paint.fillText(shortNames[index], left + 6, top + 19);
+  });
+  outputs.forEach((out, i) => {
+    const p = points[i];
+    out.textContent = p ? "(" + p.x + ", " + p.y + ")" : "未选";
+  });
+  undo.disabled = points.length === 0;
+  toggleGrid.disabled = points.length !== 4 || !validQuad;
+  toggleGrid.textContent = showGrid ? "隐藏 90 格预览" : "显示 90 格预览";
+  if (points.length === 4) {
+    notice.textContent = validQuad
+      ? (showGrid ? "四个角点已选好。核对黄点是否对准棋盘交点。" : "四个角点已选好。")
+      : "四个角点顺序交叉或共线，请撤销并按红左、红右、黑左、黑右重新点击。";
+  } else {
+    notice.textContent = "待选 " + names[points.length] + "。";
+  }
+}
+
+picker.addEventListener("change", () => {
+  const file = picker.files[0];
+  if (!file) return;
+  const candidate = new Image();
+  const url = URL.createObjectURL(file);
+  candidate.onload = () => {
+    photo = candidate;
+    URL.revokeObjectURL(url);
+    points.length = 0;
+    showGrid = true;
+    canvas.width = photo.naturalWidth;
+    canvas.height = photo.naturalHeight;
+    canvas.hidden = false;
+    size.textContent = canvas.width + " × " + canvas.height + " px";
+    render();
+  };
+  candidate.onerror = () => {
+    URL.revokeObjectURL(url);
+    notice.textContent = "图片无法打开，请重新选择。";
+  };
+  candidate.src = url;
+});
+
+canvas.addEventListener("click", (event) => {
+  if (!photo || points.length === names.length) return;
+  const rect = canvas.getBoundingClientRect();
+  const x = Math.max(0, Math.min(canvas.width - 1,
+    Math.floor((event.clientX - rect.left) * canvas.width / rect.width)));
+  const y = Math.max(0, Math.min(canvas.height - 1,
+    Math.floor((event.clientY - rect.top) * canvas.height / rect.height)));
+  points.push({x, y});
+  render();
+});
+
+undo.addEventListener("click", () => {
+  points.pop();
+  render();
+});
+
+toggleGrid.addEventListener("click", () => {
+  showGrid = !showGrid;
+  render();
+});
+</script>
+</body>
+</html>

@@ -25,13 +25,13 @@ int main(int argc, char **argv)
         for (int col = 0; col < Columns; ++col)
         {
             const JointTarget pose = site.cells[row][col];
-            if (cv::norm(arm.forward(pose) - site.board.at(row, col).xy) > 1e-7) return 4;
+            if (cv::norm(arm.forward(pose) - site.cellsMm[row][col]) > 1e-7) return 4;
             char side = pose.j3Deg < arm.j3StraightDeg() ? 'L' : 'R';
             if (side != expected[row][col]) return 5;
         }
     // 仿真弃子对应行 5、列 9.25，距最外列超过一格。
-    cv::Point2d edge = site.board.at(5, 8).xy;
-    cv::Point2d step = edge - site.board.at(5, 7).xy;
+    cv::Point2d edge = site.cellsMm[5][8];
+    cv::Point2d step = edge - site.cellsMm[5][7];
     cv::Point2d discard = arm.forward(site.discard);
     if (cv::norm(discard - edge - 1.25 * step) > 1e-7) return 10;
 

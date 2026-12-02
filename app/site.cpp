@@ -1,4 +1,4 @@
-// 由现场读数建立关节换算，再生成全部 90 个格点目标。
+// 由现场读数建立关节换算，分别用四点透视与实物三点生成 90 格视觉像素和取放目标。
 #include "site.hpp"
 #include "third_party/site_toml/site_toml.hpp"
 #include <cmath>
@@ -20,44 +20,35 @@ bool SiteConfig::load(const std::string &path)
     if (!calibratedArm.calibrate(raw.dualLeft, raw.dualRight))
         return false;
 
-    // 红左是行方向终点与列方向起点。配对原图像素和正解后的基座毫米。
-    BoardPoint redLeft;
-    redLeft.pixel = raw.redLeft.pixel;
-    redLeft.xy = calibratedArm.forward(raw.redLeft.joints);
-
-    // 红右和红左相隔 8 列，确定棋盘在两个坐标系中的列方向。
-    BoardPoint redRight;
-    redRight.pixel = raw.redRight.pixel;
-    redRight.xy = calibratedArm.forward(raw.redRight.joints);
-
-    // 黑左作为 (0,0) 原点，与红左相隔 9 行。
-    BoardPoint blackLeft;
-    blackLeft.pixel = raw.blackLeft.pixel;
-    blackLeft.xy = calibratedArm.forward(raw.blackLeft.joints);
-
-    // 三点建系后，同一组行列既能查相机像素，也能查取放目标毫米。
+    // 四个印刷角点的原图像素经透视映射生成 90 格视觉坐标表。
     BoardGeometry calibratedBoard;
-    calibratedBoard.calibrate(redLeft, redRight, blackLeft);
+    if (!calibratedBoard.calibrate(raw.redLeft.pixel, raw.redRight.pixel,
+                                   raw.blackLeft.pixel, raw.blackRight))
+        return false;
+
+    // 机械臂的基座毫米坐标由实物示教的红左、红右、黑左三个点单独正解计算。
+    cv::Point2d redLeftMm = calibratedArm.forward(raw.redLeft.joints);
+    cv::Point2d redRightMm = calibratedArm.forward(raw.redRight.joints);
+    cv::Point2d blackLeftMm = calibratedArm.forward(raw.blackLeft.joints);
 
     // 黑左与红右的对角线中点就是棋盘中心，据此设定正前方与伸直换肘姿态。
-    cv::Point2d diagonalMm = redRight.xy - blackLeft.xy;
-    cv::Point2d centerMm = blackLeft.xy + diagonalMm / 2.0;
+    cv::Point2d diagonalMm = redRightMm - blackLeftMm;
+    cv::Point2d centerMm = blackLeftMm + diagonalMm / 2.0;
     calibratedArm.setBoardCenter(centerMm);
 
-    // 准备用基座毫米核对弃子净空，先量出从三个角点得到的两条棋盘边。
-    cv::Point2d rowSpanMm = redLeft.xy - blackLeft.xy;
-    cv::Point2d columnSpanMm = redRight.xy - redLeft.xy;
+    // 准备用基座毫米核对弃子净空，先量出从三个示教角点得到的两条棋盘边。
+    cv::Point2d rowSpanMm = redLeftMm - blackLeftMm;
+    cv::Point2d columnSpanMm = redRightMm - redLeftMm;
     // 两边叉积是平行四边形的有符号面积，单位平方毫米。零面积表示三点共线。
     double boardAreaMm2 = columnSpanMm.cross(rowSpanMm);
     if (!std::isfinite(boardAreaMm2) || boardAreaMm2 == 0)
         return false;
 
-    // 两条实测边的向量长度以毫米计，用各自跨过的格数换算单格距离。
-    double rowLengthMm = std::hypot(rowSpanMm.x, rowSpanMm.y);
-    double columnLengthMm = std::hypot(columnSpanMm.x, columnSpanMm.y);
-    double rowStepMm = rowLengthMm / (Rows - 1);
-    double columnStepMm = columnLengthMm / (Columns - 1);
-    // 横、竖半格之和是盘内点到最近交点的保守上界，作为弃子净空门槛。
+    // 基座边向量平分为单格毫米步长，横、竖半格之和作为弃子净空门槛。
+    cv::Point2d rowStepVecMm = rowSpanMm / (Rows - 1);
+    cv::Point2d columnStepVecMm = columnSpanMm / (Columns - 1);
+    double rowStepMm = std::hypot(rowStepVecMm.x, rowStepVecMm.y);
+    double columnStepMm = std::hypot(columnStepVecMm.x, columnStepVecMm.y);
     double discardClearanceMm = (rowStepMm + columnStepMm) / 2.0;
 
     // 将示教弃子姿态由驱动角正解成基座毫米，才能和棋盘交点量距离。
@@ -68,14 +59,15 @@ bool SiteConfig::load(const std::string &path)
     // 从无限远开始记录最小距离，后续逐格缩小到最近的交点。
     double nearestDiscardMm = std::numeric_limits<double>::infinity();
 
-    // 开局前扫完 90 格，同时量弃子净空并预求各格逆解。
+    // 开局前按同一组棋盘行列扫完 90 格，单独生成基座毫米目标、量弃子净空并预求逆解。
     SiteConfig targets;
     for (int row = 0; row < Rows; ++row)
     {
         for (int col = 0; col < Columns; ++col)
         {
-            // 同一毫米坐标用于计算弃子距离和生成该格的目标角。
-            cv::Point2d pointMm = calibratedBoard.at(row, col).xy;
+            cv::Point2d pointMm = blackLeftMm + row * rowStepVecMm + col * columnStepVecMm;
+            targets.cellsMm[row][col] = pointMm;
+
             cv::Point2d discardOffsetMm = discardMm - pointMm;
             double discardDistanceMm = std::hypot(discardOffsetMm.x, discardOffsetMm.y);
             // 只保留最靠近弃子位的距离，净空由最不利位置决定。
